@@ -3012,11 +3012,33 @@ function diagnosisFieldAt(blogId, daysAgo, field) {
   return rows.find(row => row.snapshot_date <= targetStr) || null;
 }
 
+// 저장되는 visitors_today는 "수집 시점까지의 오늘 누적"이라, 낮에 수집된 날은 덜 찬 숫자로 남는다
+// (2026-11-26: 밤 23:50 수집이 반영되지 않아 아침 8명이 그날 값으로 남음, 실제 78명). 전체 방문자에서
+// 오늘 값을 빼면 "그날 0시까지의 누적"이 나오므로, 다음 날 행이 있으면 두 날의 차이를 확정값(visitors_day)으로
+// 쓴다. 오늘 행은 아직 진행 중이라 visitors_day를 비워 평균·추이·증감 비교에서 뺀다.
+function applyDailyVisitors() {
+  const today = kstDateOnly(new Date().toISOString());
+  const byKey = new Map((state.diagnosis || []).map(row => [`${row.blog_id}|${row.snapshot_date}`, row]));
+  const startTotal = row => (row?.visitors_total != null && row.visitors_today != null
+    ? Number(row.visitors_total) - Number(row.visitors_today) : null);
+  (state.diagnosis || []).forEach(row => {
+    if (row.snapshot_date >= today) { row.visitors_day = null; return; }
+    const recorded = row.visitors_today != null ? Number(row.visitors_today) : null;
+    const from = startTotal(row);
+    const to = startTotal(byKey.get(`${row.blog_id}|${shiftIsoDate(row.snapshot_date, 1)}`));
+    row.visitors_day = from != null && to != null ? Math.max(to - from, recorded) : recorded;
+  });
+}
+
+function shiftIsoDate(date, days) {
+  return new Date(Date.parse(`${date}T00:00:00Z`) + days * 86400000).toISOString().slice(0, 10);
+}
+
 // whereispost가 알려주는 자체 평균 대신, 우리가 실제로 쌓은(백필 포함) 방문 이력으로 직접 평균을 낸다.
 function avgVisitors(blogId) {
   const values = state.diagnosis
-    .filter(row => row.blog_id === blogId && row.visitors_today != null)
-    .map(row => Number(row.visitors_today));
+    .filter(row => row.blog_id === blogId && row.visitors_day != null)
+    .map(row => Number(row.visitors_day));
   if (!values.length) return null;
   return values.reduce((sum, v) => sum + v, 0) / values.length;
 }
@@ -3048,9 +3070,16 @@ function rankChangeChip(label, cur, prev) {
 
 function renderDiagnosisCard(blog) {
   const snapshot = diagnosisAt(blog.blog_id, 0);
-  const dayAgo = diagnosisAt(blog.blog_id, 1);
-  const weekAgo = diagnosisAt(blog.blog_id, 7);
-  // category_rank/valid_keyword_count는 주간 갱신이라 snapshot/weekAgo(날짜상 가장 가까운 행)에는
+  // 방문자는 하루가 끝난 마지막 날(보통 어제)을 대표값으로 보여주고, 오늘은 현재까지 누적으로 따로 붙인다.
+  const todayDate = kstDateOnly(new Date().toISOString());
+  const dayRows = new Map(state.diagnosis
+    .filter(row => row.blog_id === blog.blog_id && row.visitors_day != null)
+    .map(row => [row.snapshot_date, row]));
+  const lastDate = [...dayRows.keys()].sort().pop() || "";
+  const visitorsOn = daysAgo => (lastDate ? dayRows.get(shiftIsoDate(lastDate, -daysAgo))?.visitors_day : null);
+  const todaySoFar = snapshot?.snapshot_date === todayDate ? snapshot.visitors_today : null;
+  const visitorsLabel = !lastDate || lastDate === shiftIsoDate(todayDate, -1) ? "어제 방문자" : `방문자 (${lastDate.slice(5)})`;
+  // category_rank/valid_keyword_count는 주간 갱신이라 snapshot(날짜상 가장 가까운 행)에는
   // 하필 이 필드가 비어 있는 날이 걸릴 수 있다 — 이 필드가 실제로 채워진 행 기준으로 따로 찾는다.
   const categoryRankNow = diagnosisFieldAt(blog.blog_id, 0, "category_rank");
   const categoryRankWeekAgo = diagnosisFieldAt(blog.blog_id, 7, "category_rank");
@@ -3073,11 +3102,17 @@ function renderDiagnosisCard(blog) {
       cmp: "",
     },
     {
-      label: "방문자",
-      tip: "오늘 하루 방문자 수 · 평균은 실제 방문 이력 평균 · 전일/전주 같은 요일 대비 변동입니다.",
-      value: snapshot?.visitors_today != null ? Number(snapshot.visitors_today).toLocaleString() : "-",
-      unit: (() => { const avg = avgVisitors(blog.blog_id); return avg != null ? `명 · 평균 ${Math.round(avg).toLocaleString()}` : "명"; })(),
-      cmp: `<div class="metric-cmp">${pctChangeChip("전일", snapshot?.visitors_today, dayAgo?.visitors_today, -30)}${pctChangeChip("전주", snapshot?.visitors_today, weekAgo?.visitors_today, -30)}</div>`,
+      label: visitorsLabel,
+      tip: "하루가 끝난 마지막 날의 방문자 수 · 오늘은 마지막 진단 시점까지의 누적 · 평균은 하루가 끝난 날들의 평균 · 전일/전주 같은 요일 대비 변동입니다.",
+      value: visitorsOn(0) != null ? Number(visitorsOn(0)).toLocaleString() : "-",
+      unit: (() => {
+        const avg = avgVisitors(blog.blog_id);
+        return ["명",
+          todaySoFar != null ? `오늘 ${Number(todaySoFar).toLocaleString()}` : "",
+          avg != null ? `평균 ${Math.round(avg).toLocaleString()}` : "",
+        ].filter(Boolean).join(" · ");
+      })(),
+      cmp: `<div class="metric-cmp">${pctChangeChip("전일", visitorsOn(0), visitorsOn(1), -30)}${pctChangeChip("전주", visitorsOn(0), visitorsOn(7), -30)}</div>`,
     },
     {
       label: "블로그 순위",
@@ -3136,7 +3171,7 @@ function mondayOnlyMetricRows(rows) {
 }
 
 const BLOG_METRIC_TREND_OPTIONS = {
-  visitors: { optionLabel: "방문자", title: "방문자 추이", field: "visitors_today", invert: false, unit: "명", ranges: TREND_RANGES_DAILY },
+  visitors: { optionLabel: "방문자", title: "방문자 추이", field: "visitors_day", invert: false, unit: "명", ranges: TREND_RANGES_DAILY },
   rank: { optionLabel: "블로그 순위", title: "블로그 순위 추이", field: "category_rank", invert: true, unit: "위", weekly: true, ranges: TREND_RANGES_WEEKLY },
   keywordCount: { optionLabel: "유효키워드", title: "유효키워드 추이", field: "valid_keyword_count", invert: false, unit: "개", weekly: true, ranges: TREND_RANGES_WEEKLY },
 };
@@ -4372,6 +4407,7 @@ async function refreshCompetitorPosts(blogId = "") {
 
 function renderAll() {
   mergeLocalPostMemos();
+  applyDailyVisitors();
   renderSummary();
   renderRows();
   renderExposureRows();
