@@ -3012,10 +3012,11 @@ function diagnosisFieldAt(blogId, daysAgo, field) {
   return rows.find(row => row.snapshot_date <= targetStr) || null;
 }
 
-// 저장되는 visitors_today는 "수집 시점까지의 오늘 누적"이라, 낮에 수집된 날은 덜 찬 숫자로 남는다
-// (2026-11-26: 밤 23:50 수집이 반영되지 않아 아침 8명이 그날 값으로 남음, 실제 78명). 전체 방문자에서
-// 오늘 값을 빼면 "그날 0시까지의 누적"이 나오므로, 다음 날 행이 있으면 두 날의 차이를 확정값(visitors_day)으로
-// 쓴다. 오늘 행은 아직 진행 중이라 visitors_day를 비워 평균·추이·증감 비교에서 뺀다.
+// 하루가 끝난 날의 방문자(visitors_day)는 네이버 집계(visitors_naver)를 우선한다. 네이버 값이 없는 날(예전
+// 기록, 조회 실패)은 whereispost 기록으로 계산한다: visitors_today는 "수집 시점까지의 오늘 누적"이라 낮에
+// 수집된 날은 덜 찬 숫자로 남으므로(2026-11-26: 아침 8명이 그날 값으로 남음, 실제 78명), 전체 방문자에서
+// 오늘 값을 뺀 "그날 0시까지의 누적"을 다음 날과 비교해 구한다. 오늘 행은 아직 진행 중이라 visitors_day를
+// 비워 평균·추이·증감 비교에서 뺀다.
 function applyDailyVisitors() {
   const today = kstDateOnly(new Date().toISOString());
   const byKey = new Map((state.diagnosis || []).map(row => [`${row.blog_id}|${row.snapshot_date}`, row]));
@@ -3023,6 +3024,7 @@ function applyDailyVisitors() {
     ? Number(row.visitors_total) - Number(row.visitors_today) : null);
   (state.diagnosis || []).forEach(row => {
     if (row.snapshot_date >= today) { row.visitors_day = null; return; }
+    if (row.visitors_naver != null) { row.visitors_day = Number(row.visitors_naver); return; }
     const recorded = row.visitors_today != null ? Number(row.visitors_today) : null;
     const from = startTotal(row);
     const to = startTotal(byKey.get(`${row.blog_id}|${shiftIsoDate(row.snapshot_date, 1)}`));
@@ -3070,6 +3072,9 @@ function rankChangeChip(label, cur, prev) {
 
 function renderDiagnosisCard(blog) {
   const snapshot = diagnosisAt(blog.blog_id, 0);
+  // 네이버 방문자만 채워진 날짜의 행도 있어서, 지수·이웃은 값이 실제로 있는 가장 최근 행에서 읽는다.
+  const levelNow = diagnosisFieldAt(blog.blog_id, 0, "blog_level");
+  const neighborNow = diagnosisFieldAt(blog.blog_id, 0, "neighbor_count");
   // 방문자는 하루가 끝난 마지막 날(보통 어제)을 대표값으로 보여주고, 오늘은 현재까지 누적으로 따로 붙인다.
   const todayDate = kstDateOnly(new Date().toISOString());
   const dayRows = new Map(state.diagnosis
@@ -3091,19 +3096,19 @@ function renderDiagnosisCard(blog) {
     {
       label: "블로그 지수",
       tip: "키워드마스터가 제공하는 자체 지수(0~10단계)로, 네이버 공식 지표가 아닙니다.",
-      value: snapshot?.blog_level != null ? `Lv.${snapshot.blog_level}` : "-",
+      value: levelNow?.blog_level != null ? `Lv.${levelNow.blog_level}` : "-",
       cmp: "",
     },
     {
       label: "이웃",
       tip: "블로그차트에서 조회한 이웃 수입니다.",
-      value: snapshot?.neighbor_count != null ? Number(snapshot.neighbor_count).toLocaleString() : "-",
+      value: neighborNow?.neighbor_count != null ? Number(neighborNow.neighbor_count).toLocaleString() : "-",
       unit: "명",
       cmp: "",
     },
     {
       label: visitorsLabel,
-      tip: "하루가 끝난 마지막 날의 방문자 수 · 오늘은 마지막 진단 시점까지의 누적 · 평균은 하루가 끝난 날들의 평균 · 전일/전주 같은 요일 대비 변동입니다.",
+      tip: "하루가 끝난 마지막 날의 방문자 수(네이버 블로그 집계) · 오늘은 마지막 진단 시점까지의 누적 · 평균은 하루가 끝난 날들의 평균 · 전일/전주 같은 요일 대비 변동입니다.",
       value: visitorsOn(0) != null ? Number(visitorsOn(0)).toLocaleString() : "-",
       unit: (() => {
         const avg = avgVisitors(blog.blog_id);

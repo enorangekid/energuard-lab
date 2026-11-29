@@ -328,6 +328,26 @@ async function fetchWhereIsPost(blogId: string): Promise<Partial<DiagnosisSnapsh
   };
 }
 
+/* ── 네이버 블로그 방문자 위젯이 쓰는 공개 주소에서 최근 5일치 날짜별 방문자 수 조회 (로그인 불필요) ──
+   문서로 공개된 API가 아니라 예고 없이 바뀔 수 있다 — 실패해도 whereispost 기록은 그대로 남긴다.
+   응답: <visitorcnt id="20261129" cnt="36" /> (날짜는 KST) */
+async function fetchNaverVisitors(blogId: string): Promise<Array<{ date: string; count: number }>> {
+  const response = await fetch(
+    `https://blog.naver.com/NVisitorgp4Ajax.nhn?blogId=${encodeURIComponent(blogId)}`,
+    {
+      headers: { "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36" },
+      signal: AbortSignal.timeout(10000),
+    },
+  );
+  const xml = await response.text();
+  if (!response.ok) throw new Error(`네이버 방문자 조회 실패 (${response.status})`);
+
+  const rows = [...xml.matchAll(/<visitorcnt\s+id="(\d{4})(\d{2})(\d{2})"\s+cnt="(\d+)"/g)]
+    .map((m) => ({ date: `${m[1]}-${m[2]}-${m[3]}`, count: Number(m[4]) }));
+  if (!rows.length) throw new Error("네이버 방문자 응답에 값이 없습니다.");
+  return rows;
+}
+
 /* ── 블로그차트 로그인 세션으로 "내 블로그" 카테고리 랭킹 조회 (로그인 필요) ──
    /user/mychart는 302로 insight.blogchart.co.kr/user/blog로 넘어가는데, fetch 기본 redirect:"follow"는
    그 과정에서 수동으로 넣은 Cookie 헤더를 다음 호스트로 넘기지 못해 로그인 페이지로 튕긴다.
@@ -1757,20 +1777,38 @@ async function collectDiagnosis(body: Record<string, unknown>) {
     errors.push({ blogId: "blogchart", message: error instanceof Error ? error.message : String(error) });
   }
 
+  // 보낸 칼럼만 갱신된다 — 이미 있는 행의 다른 값은 그대로 남는다.
+  const upsertDiagnosis = (rows: Array<Record<string, unknown>>) =>
+    db("blog_rank_diagnosis?on_conflict=blog_id,snapshot_date", {
+      method: "POST",
+      headers: { Prefer: "resolution=merge-duplicates,return=minimal" },
+      body: JSON.stringify(rows),
+    });
+
   for (const { blog_id } of blogs) {
+    // 하루가 끝난 날의 방문자 수는 네이버 집계로 채운다. 최근 5일치를 매번 덮어쓰므로 수집이 빠진 날도
+    // 다음 수집 때 채워진다. 오늘은 아직 진행 중이라 저장하지 않는다.
     try {
-      const snapshot = await fetchWhereIsPost(blog_id);
-      await db("blog_rank_diagnosis?on_conflict=blog_id,snapshot_date", {
-        method: "POST",
-        headers: { Prefer: "resolution=merge-duplicates,return=minimal" },
-        body: JSON.stringify([{
-          blog_id,
-          snapshot_date: today,
-          ...snapshot,
-          ...blogchartRank,
-          collected_at: new Date().toISOString(),
-        }]),
-      });
+      const rows = (await fetchNaverVisitors(blog_id))
+        .filter((row) => row.date < today)
+        .map((row) => ({ blog_id, snapshot_date: row.date, visitors_naver: row.count }));
+      if (rows.length) await upsertDiagnosis(rows);
+    } catch (error) {
+      errors.push({ blogId: blog_id, message: error instanceof Error ? error.message : String(error) });
+    }
+
+    let snapshot: Partial<DiagnosisSnapshot> = {};
+    try {
+      snapshot = await fetchWhereIsPost(blog_id);
+    } catch (error) {
+      errors.push({ blogId: blog_id, message: error instanceof Error ? error.message : String(error) });
+    }
+
+    // whereispost가 실패해도 블로그차트에서 받은 값이 있으면 오늘 행에 남긴다.
+    const values = { ...snapshot, ...blogchartRank };
+    if (!Object.values(values).some((value) => value != null)) continue;
+    try {
+      await upsertDiagnosis([{ blog_id, snapshot_date: today, ...values, collected_at: new Date().toISOString() }]);
       collected += 1;
     } catch (error) {
       errors.push({ blogId: blog_id, message: error instanceof Error ? error.message : String(error) });

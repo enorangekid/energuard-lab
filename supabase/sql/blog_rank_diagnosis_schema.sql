@@ -25,6 +25,9 @@ alter table public.blog_rank_diagnosis add column if not exists best_rank intege
 alter table public.blog_rank_diagnosis add column if not exists valid_keyword_count integer;
 alter table public.blog_rank_diagnosis add column if not exists total_keyword_count integer;
 
+-- 네이버 블로그 방문자 집계(NVisitorgp4Ajax)에서 받은, 하루가 끝난 날의 방문자 수
+alter table public.blog_rank_diagnosis add column if not exists visitors_naver integer;
+
 alter table public.blog_rank_diagnosis enable row level security;
 
 drop policy if exists "blog_rank_diagnosis_all" on public.blog_rank_diagnosis;
