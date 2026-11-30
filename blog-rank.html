@@ -3101,7 +3101,7 @@ function renderDiagnosisCard(blog) {
     },
     {
       label: "이웃",
-      tip: "블로그차트에서 조회한 이웃 수입니다.",
+      tip: "whereispost에서 조회한 이웃 수입니다.",
       value: neighborNow?.neighbor_count != null ? Number(neighborNow.neighbor_count).toLocaleString() : "-",
       unit: "명",
       cmp: "",
@@ -3121,7 +3121,7 @@ function renderDiagnosisCard(blog) {
     },
     {
       label: "블로그 순위",
-      tip: (categoryRankNow?.category_label ? `블로그차트 "${categoryRankNow.category_label}" 카테고리 기준 순위입니다. (주간 단위 갱신)` : "블로그차트 연동 계정의 카테고리 순위입니다. (주간 단위 갱신)"),
+      tip: `블로그차트 전체 블로그 기준 순위입니다.${categoryRankNow?.category_label ? ` 내 블로그 분류: ${categoryRankNow.category_label}.` : ""} (주간 단위 갱신)`,
       value: categoryRankNow?.category_rank != null ? Number(categoryRankNow.category_rank).toLocaleString() : "-",
       unit: `위${categoryRankNow?.best_rank != null ? ` · 최고 ${Number(categoryRankNow.best_rank).toLocaleString()}위` : ""}`,
       cmp: `<div class="metric-cmp">${rankChangeChip("전주", categoryRankNow?.category_rank, categoryRankWeekAgo?.category_rank)}</div>`,
