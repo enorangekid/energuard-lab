@@ -87,6 +87,8 @@ function getTablePrice(mapping, pricingData) {
   if (!mapping || !pricingData) return null;
   const { product_type: type, thickness: t, area } = mapping;
   if (!area) return null;
+  // 경질배수판(0.32.8) — 판매가는 단가표 코드에 고정이라 관리자 화면이 두께별 가격(pricingData.drain)을 같이 넘긴다(여기서 공식을 다시 만들지 않는다).
+  if (type === 'drain') return (pricingData.drain || []).find(p => p.thickness === Number(t))?.price ?? null;
   const margins = pricingData.margins || {};
   // 아이소핑크는 기본 등급이 1호 — grade_id가 명시적으로 'isopink'(특호)가 아니면
   // (비어있음/null/'mix' 등 포함) 1호로 본다. 단품 목록 체크는 라벨이 없어서 이
@@ -308,7 +310,8 @@ function resolveOptionMapping(mapping, row) {
     return { gradeId, thickness: t, area: mapping.area };
   }
   if (mapping.product_type !== 'bead') {
-    const t = extractThicknessMm(row.label);
+    // 경질배수판은 옵션 이름에 두께가 없으면(단품) 매핑에 적은 두께를 쓴다.
+    const t = extractThicknessMm(row.label) ?? (mapping.product_type === 'drain' ? (Number(mapping.thickness) || null) : null);
     return t == null ? null : { gradeId: mapping.grade_id, thickness: t, area: mapping.area };
   }
   // 준불연: optionName2가 "600x1200"/"900x1800" 그 자체(두께 표기가 없음)면 이쪽
@@ -945,6 +948,8 @@ async function arm(){await chrome.alarms.create(ALARM,{delayInMinutes:0.5});}
 
 function listMapping(item){
   const m={...(item.mapping||{})};
+  // 경질배수판은 전용 상품 목록 주소가 없어 목록 대표가 대신 상품 페이지를 하나씩 확인한다(0.32.8).
+  if(m.product_type==='drain')return null;
   if(['iso','isopink'].includes(m.product_type)||[true,1,'true','1'].includes(m.is_bundle)||!(Number(m.thickness)>0)||!m.grade_id)return null;
   if(m.product_type==='pu'){
     if(!['ic','iiia','iia','id_in','id_out'].includes(m.grade_id))return null;
