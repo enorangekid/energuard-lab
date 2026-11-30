@@ -18,7 +18,7 @@ create table if not exists public.blog_rank_diagnosis (
   primary key (blog_id, snapshot_date)
 );
 
--- 블로그차트 로그인 세션으로 조회한 카테고리 랭킹 (insight.blogchart.co.kr/user/blog)
+-- 블로그차트 로그인 세션으로 조회한 랭킹·키워드 수 (www.blogchart.co.kr/user/blog)
 alter table public.blog_rank_diagnosis add column if not exists category_label text;
 alter table public.blog_rank_diagnosis add column if not exists category_rank integer;
 alter table public.blog_rank_diagnosis add column if not exists best_rank integer;

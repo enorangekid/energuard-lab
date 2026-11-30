@@ -348,10 +348,10 @@ async function fetchNaverVisitors(blogId: string): Promise<Array<{ date: string;
   return rows;
 }
 
-/* ── 블로그차트 로그인 세션으로 "내 블로그" 카테고리 랭킹 조회 (로그인 필요) ──
-   /user/mychart는 302로 insight.blogchart.co.kr/user/blog로 넘어가는데, fetch 기본 redirect:"follow"는
-   그 과정에서 수동으로 넣은 Cookie 헤더를 다음 호스트로 넘기지 못해 로그인 페이지로 튕긴다.
-   그래서 리다이렉트를 따라가지 않고 최종 목적지(insight.blogchart.co.kr/user/blog)를 바로 호출한다. */
+/* ── 블로그차트 로그인 세션으로 "내 블로그" 랭킹·키워드 수 조회 (로그인 필요) ──
+   분석 화면은 www.blogchart.co.kr/user/blog다. 예전 주소(insight.blogchart.co.kr/user/blog)는 로그인해도
+   메인으로 넘어가서 2026-11-02부터 값이 비어 저장됐다. 이 사이트는 로그인에 실패해도 세션 쿠키를 주므로,
+   로그인 성공 여부는 분석 화면 응답으로 판별한다. */
 async function blogchartLogin(): Promise<string> {
   const email = env("BLOGCHART_EMAIL");
   const password = env("BLOGCHART_PASSWORD");
@@ -380,34 +380,48 @@ async function blogchartLogin(): Promise<string> {
 
 async function fetchBlogchartMyChartHtml(): Promise<string> {
   const cookie = await blogchartLogin();
-  const response = await fetch("https://insight.blogchart.co.kr/user/blog", {
+  const response = await fetch("https://www.blogchart.co.kr/user/blog", {
     headers: {
       Cookie: cookie,
       "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
     },
   });
+  if (!response.ok) throw new Error(`블로그차트 분석 화면 조회 실패 (${response.status})`);
   return response.text();
 }
 
-/* insight.blogchart.co.kr/user/blog 는 로그인한 계정 소유주(내 블로그) 1개만 보여준다 —
+/* 분석 화면은 로그인한 계정 소유주(내 블로그) 1개만 보여준다 —
    blogId 파라미터로 다른 블로그를 조회하는 기능이 없어서, 이 진단은 내 블로그에만 적용된다. */
 async function fetchBlogchartRank(): Promise<Partial<DiagnosisSnapshot>> {
   const html = await fetchBlogchartMyChartHtml();
 
-  const categoryMatch = html.match(
-    /kt-widget24__desc[^>]*>\s*([^<]+?)\s*<\/span>[\s\S]{0,400}?kt-widget24__stats[^>]*>\s*([\d,]+)\s*위/,
+  // 첫 카드: <p class="mb_card_desc">테마</p><span class="mb_card_stat">전체 순위</span>
+  const cardMatch = html.match(
+    /mb_card_desc">\s*([^<]+?)\s*<\/p>\s*<span class="mb_card_stat">\s*([\d,]+)\s*위/,
   );
-  const bestRankMatch = html.match(/최고 랭킹[\s\S]{0,200}?kt-widget4__number[^>]*>\s*([\d,]+)\s*위/);
-  const validKeywordMatch = html.match(/유효키워드 수[\s\S]{0,200}?kt-widget4__number[^>]*>\s*([\d,]+)\s*개/);
-  const totalKeywordMatch = html.match(/전체키워드 수[\s\S]{0,200}?kt-widget4__number[^>]*>\s*([\d,]+)\s*개/);
-
-  return {
-    category_label: categoryMatch ? categoryMatch[1].trim() : null,
-    category_rank: categoryMatch ? Number(categoryMatch[2].replace(/,/g, "")) : null,
-    best_rank: bestRankMatch ? Number(bestRankMatch[1].replace(/,/g, "")) : null,
-    valid_keyword_count: validKeywordMatch ? Number(validKeywordMatch[1].replace(/,/g, "")) : null,
-    total_keyword_count: totalKeywordMatch ? Number(totalKeywordMatch[1].replace(/,/g, "")) : null,
+  // 목록 항목: <span>이름</span><b>값</b>
+  const listValue = (label: string, unit: string) => {
+    const match = html.match(new RegExp(`>${label}</span>\\s*<b[^>]*>\\s*([\\d,]+)\\s*${unit}`));
+    return match ? Number(match[1].replace(/,/g, "")) : null;
   };
+
+  const found = Object.fromEntries(
+    Object.entries({
+      category_label: cardMatch ? cardMatch[1].replace(/\s+/g, " ").trim() : null,
+      category_rank: cardMatch ? Number(cardMatch[2].replace(/,/g, "")) : null,
+      best_rank: listValue("최고 랭킹", "위"),
+      valid_keyword_count: listValue("유효키워드 수", "개"),
+      total_keyword_count: listValue("전체 누적 키워드 수", "개"),
+    }).filter(([, value]) => value != null), // 못 읽은 항목은 보내지 않아야 이미 저장된 값이 지워지지 않는다.
+  ) as Partial<DiagnosisSnapshot>;
+
+  if (!Object.keys(found).length) {
+    // 로그인되지 않은 상태로 요청하면 로그인 화면으로 보내는 스크립트만 돌아온다.
+    throw new Error(html.includes("/user/login?back=")
+      ? "블로그차트 로그인에 실패했습니다."
+      : "블로그차트 화면에서 값을 찾지 못했습니다. 화면 구성이 바뀌었는지 확인이 필요합니다.");
+  }
+  return found;
 }
 
 /* ── 검색광고 API 서명 (HMAC-SHA256) — naver-rank 함수와 동일한 방식 ── */
@@ -1815,6 +1829,8 @@ async function collectDiagnosis(body: Record<string, unknown>) {
     }
   }
 
+  // 예약 실행은 응답을 볼 사람이 없으니 함수 로그에도 남긴다.
+  errors.forEach((error) => console.error(`collectDiagnosis ${error.blogId}: ${error.message}`));
   return { ...(await listData()), collected, errors };
 }
 

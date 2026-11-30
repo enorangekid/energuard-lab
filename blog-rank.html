@@ -4484,7 +4484,8 @@ async function refreshDiagnosis(blogId) {
     const data = await callApi("collectDiagnosis", { blogId });
     state.diagnosis = data.diagnosis;
     renderAll();
-    showToast("블로그 진단을 새로고침했습니다.");
+    const failed = [...new Set((data.errors || []).map(error => error.message))];
+    showToast(failed.length ? `일부 수집 실패: ${failed.join(" / ")}` : "블로그 진단을 새로고침했습니다.");
   } catch (error) {
     showToast(error.message);
   } finally {
