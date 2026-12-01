@@ -57,6 +57,20 @@ assert.equal(nextParsed.products[0].isAd, true);
 assert.equal(nextParsed.products[1].rank, 1);
 assert.equal(nextParsed.products[2].rank, 2);
 
+// 슈퍼적립광고: isAd/adId 없이 promotion의 SUPER_POINT_*만 다르다(2026-12-02 실측, 영아 trade).
+const superPointParsed = parser.parseNextDataProducts({
+  props: { pageProps: { shoppingResult: { products: [
+    { productTitle: "일반 1", channelProductNo: "N1", nvMid: "2001", price: 4300, mallName: "A몰", promotion: "" },
+    { productTitle: "슈퍼적립광고", channelProductNo: "S1", nvMid: "2002", price: 11200, mallName: "영아 trade", rank: 1,
+      promotion: "21^1796050800000^1798729199000^SUPER_POINT_11027091" },
+    { productTitle: "일반 2", channelProductNo: "N2", nvMid: "2003", price: 5500, mallName: "B몰" },
+  ] } } },
+}, 1).products;
+assert.equal(superPointParsed[1].isAd, true, "슈퍼적립광고는 광고로 분류해야 합니다.");
+assert.equal(superPointParsed[1].rank, null);
+assert.equal(superPointParsed[0].rank, 1);
+assert.equal(superPointParsed[2].rank, 2, "슈퍼적립광고는 일반 순위 번호를 차지하면 안 됩니다.");
+
 const merged = parser.mergeProductSources(nextParsed.products, [{
   isAd: false,
   rank: 7,

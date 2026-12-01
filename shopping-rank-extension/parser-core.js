@@ -172,8 +172,14 @@
     const inventory = String(firstValue(record, ["inventory", "shpInventory"])).toLowerCase();
     const adFlag = firstValue(record, ["isAd", "ad", "advertisement"]);
     const adId = firstValue(record, ["adId", "nadId", "adProductId"]);
+    // "슈퍼적립광고"(2026-12 확인): 화면에 '광고' 버튼이 붙고 전용 슬롯(superSavingProduct,
+    // inventory lst*P)에 노출되는 광고인데, 데이터상 isAd/adId/group은 일반 상품(prod, is_ad false)과
+    // 똑같고 organic_expose_order까지 부여돼 있어 기존 조건에 안 걸려 1위로 잡혔다. 레코드에서
+    // 구별되는 값은 promotion의 "SUPER_POINT_<번호>" 뿐이다.
+    const promotion = String(firstValue(record, ["promotion", "promGrpId", "promotionGroupId"]));
+    const superPointAd = /SUPER_POINT/i.test(promotion);
     return adFlag === true || adFlag === 1 || adFlag === "Y" || adFlag === "y"
-      || group === "ad" || type === "sa_prod" || /^lst\*a/.test(inventory) || !!adId;
+      || group === "ad" || type === "sa_prod" || /^lst\*a/.test(inventory) || !!adId || superPointAd;
   }
 
   function parseNextDataProducts(root, pageIndex) {
