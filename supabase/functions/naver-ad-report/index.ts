@@ -788,6 +788,46 @@ async function coupangSettleSummary() {
   return { count: items.length, items };
 }
 
+// 요약분석: 조회 기간과 비교 기간(cur/prev/year)의 구매확정 합계와 옵션별 금액.
+async function coupangSettlePeriods(body: JsonMap) {
+  const ranges = (body.ranges || {}) as Record<string, JsonMap>;
+  const names = ["cur", "prev", "year"].filter(name => ranges[name]);
+  if (!names.includes("cur")) throw new Error("조회 기간이 필요합니다.");
+  const results = await Promise.all(names.map(async name => {
+    const from = normalizeDate(ranges[name].from);
+    const to = normalizeDate(ranges[name].to);
+    if (!from || !to || from > to) throw new Error("기간이 올바르지 않습니다.");
+    const data = await supabaseRequest("/rest/v1/rpc/coupang_settle_period", {
+      method: "POST",
+      body: JSON.stringify({ p_from: from, p_to: to }),
+    }) as JsonMap;
+    return [name, {
+      from,
+      to,
+      rows: toNumber(data.rows),
+      orders: toNumber(data.orders),
+      sales: toNumber(data.sales),
+      coupon: toNumber(data.coupon),
+      fee: toNumber(data.fee),
+      settle: toNumber(data.settle),
+      dataFrom: normalizeDate(data.data_from),
+      dataTo: normalizeDate(data.data_to),
+      options: toArray(data.options).map(row => ({
+        optionId: String(row.option_id || ""),
+        productName: String(row.product_name || ""),
+        optionName: String(row.option_name || ""),
+        qty: toNumber(row.qty),
+        sales: toNumber(row.sales),
+        coupon: toNumber(row.coupon),
+        paid: toNumber(row.sales) - toNumber(row.coupon),
+        fee: toNumber(row.fee),
+        settle: toNumber(row.settle),
+      })),
+    }] as const;
+  }));
+  return { periods: Object.fromEntries(results) };
+}
+
 // 쿠팡 셀러 인사이트 "상품별" 파일 저장 — 날짜 컬럼이 없어 업로드 시 지정한 기간의 스냅샷으로 저장.
 async function coupangItemUpload(body: JsonMap) {
   const periodFrom = normalizeDate(body.periodFrom);
@@ -1383,6 +1423,7 @@ Deno.serve(async (req) => {
     if (action === "coupangProductMapAll") return json(await coupangProductMapAll());
     if (action === "coupangSettleUpload") return json(await coupangSettleUpload(body));
     if (action === "coupangSettleSummary") return json(await coupangSettleSummary());
+    if (action === "coupangSettlePeriods") return json(await coupangSettlePeriods(body));
     if (action === "naverProductUpload") return json(await naverProductUpload(body));
     if (action === "naverVisitUpload") return json(await naverVisitUpload(body));
     if (action === "naverSearchUpload") return json(await naverSearchUpload(body));

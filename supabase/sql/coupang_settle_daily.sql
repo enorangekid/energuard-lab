@@ -78,3 +78,34 @@ from public.coupang_settle_daily
 group by 1;
 revoke all on public.coupang_settle_monthly from anon;
 grant select on public.coupang_settle_monthly to authenticated, service_role;
+
+-- 요약분석용: 구매확정일 p_from ~ p_to 의 합계와 옵션별 금액, 저장된 자료의 전체 범위(data_from ~ data_to).
+-- 금액·주문은 상품 줄 기준이고 settle 만 배송비 정산을 포함한다(월별 표의 "정산금액"과 같다).
+create or replace function public.coupang_settle_period(p_from date, p_to date)
+returns jsonb
+language sql
+stable
+security invoker
+set search_path = public
+as $$
+  with t as (
+    select * from public.coupang_settle_daily where confirm_date between p_from and p_to
+  ), o as (
+    select option_id, max(product_name) as product_name, max(option_name) as option_name,
+           sum(qty) as qty, sum(sales) as sales, sum(coupon) as coupon, sum(fee) as fee, sum(settle) as settle
+    from t where option_id <> '__shipping__' group by option_id
+  )
+  select jsonb_build_object(
+    'rows', (select count(*) from t),
+    'orders', coalesce((select sum(orders) from t), 0),
+    'sales', coalesce((select sum(sales) from o), 0),
+    'coupon', coalesce((select sum(coupon) from o), 0),
+    'fee', coalesce((select sum(fee) from o), 0),
+    'settle', coalesce((select sum(settle) from t), 0),
+    'data_from', (select min(confirm_date) from public.coupang_settle_daily),
+    'data_to', (select max(confirm_date) from public.coupang_settle_daily),
+    'options', coalesce((select jsonb_agg(to_jsonb(o) order by o.sales - o.coupon desc, o.option_id) from o), '[]'::jsonb)
+  );
+$$;
+revoke all on function public.coupang_settle_period(date, date) from public, anon, authenticated;
+grant execute on function public.coupang_settle_period(date, date) to service_role;

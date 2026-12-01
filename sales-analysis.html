@@ -553,6 +553,16 @@
   .table-scroll.boxed-table th.sortable .arrow { margin-left: 3px; font-size: 10px; color: var(--accent-dark); }
   .empty { padding: 42px 22px; color: var(--sub); text-align: center; font-size: 13px; }
 
+  /* 쿠팡 요약 리포트(타일 6개) — 넓으면 한 줄, 중간 폭은 3칸씩 두 줄, 좁으면 아래 공통 규칙(2칸) */
+  @media (min-width: 901px) {
+    .rank-dash-tiles.six { grid-template-columns: repeat(3, minmax(0, 1fr)); row-gap: 16px; }
+    .rank-dash-tiles.six .dash-tile:nth-child(3n+1) { border-left: none; padding-left: 2px; }
+  }
+  @media (min-width: 1200px) {
+    .rank-dash-tiles.six { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+    .rank-dash-tiles.six .dash-tile:nth-child(4) { border-left: 1px solid var(--line); padding-left: 14px; }
+  }
+
   @media (max-width: 900px) {
     .rank-dash-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .dash-tile:nth-child(odd) { border-left: none; padding-left: 2px; }
@@ -713,6 +723,7 @@ let coupangSalesRows = []; // 셀러 인사이트 일별 요약 (Supabase)
 let coupangSalesLoadKey = "";
 let coupangSalesLoading = false;
 let coupangSettle = { months: null, loading: false, error: "", year: "" }; // 매출내역(구매확정) 월별 합계
+let coupangSettlePeriods = { key: "", loading: false, error: "", cur: null, prev: null, year: null }; // 요약분석: 조회·비교 기간의 구매확정 합계
 let coupangItemPeriods = []; // 상품별 스냅샷 기간 목록
 let coupangItemPeriod = ""; // "from|to"
 // 상품별 엑셀 업로드 시 "이 파일이 몇 월 데이터인지"를 상단 공용 달력(dateFrom/dateTo)에서
@@ -1224,6 +1235,123 @@ async function importCoupangSettleFiles(files) {
     status.textContent = "매출내역 업로드 실패: " + String(e.message || e) + (saved.length ? ` · 앞의 ${num(saved.length)}개 파일은 저장됐습니다.` : "");
   }
   loadCoupangSettle();
+  loadCoupangSettlePeriods(); // 요약분석의 돈 지표도 새 자료로
+}
+
+// 요약분석의 돈 지표는 매출내역(구매확정) 기준 — 조회 기간과 전월·전년 비교 기간을 한 번에 읽는다.
+async function loadCoupangSettlePeriods() {
+  const dateFrom = document.getElementById("dateFrom").value;
+  const dateTo = document.getElementById("dateTo").value;
+  const key = currentAdLoadKey();
+  coupangSettlePeriods = { key, loading: true, error: "", cur: null, prev: null, year: null };
+  const compare = reportComparisonRanges(dateFrom, dateTo);
+  const ranges = { cur: { from: dateFrom, to: dateTo } };
+  if (compare) { ranges.prev = compare.prev; ranges.year = compare.year; }
+  const request = coupangSettlePeriods;
+  try {
+    const data = await callAdFn({ action: "coupangSettlePeriods", ranges });
+    if (coupangSettlePeriods !== request) return; // 그 사이 기간이 바뀌었거나 다시 읽는 중
+    coupangSettlePeriods = { key, loading: false, error: "", cur: null, prev: null, year: null, ...data.periods };
+  } catch (e) {
+    if (coupangSettlePeriods !== request) return;
+    coupangSettlePeriods = { key, loading: false, error: String(e.message || e), cur: null, prev: null, year: null };
+  }
+  if (activePlatform === "coupang" && activeSubtab.coupang === "sales") {
+    renderMetrics();
+    renderSalesPanel();
+  }
+}
+
+// 기간이 저장된 매출내역 범위 안에 다 들어오는지 — 월초·말일의 휴일 때문에 3일까지는 눈감아 준다.
+function coupangSettleCovered(period) {
+  if (!period || !period.rows || !period.dataFrom || !period.dataTo) return false;
+  const days = (a, b) => (new Date(`${a}T00:00:00Z`) - new Date(`${b}T00:00:00Z`)) / 86400000;
+  return days(period.dataFrom, period.from) <= 3 && days(period.to, period.dataTo) <= 3;
+}
+
+function coupangSettleState() {
+  const data = coupangSettlePeriods;
+  if (data.key !== currentAdLoadKey() || data.loading) return { loading: true };
+  if (data.error) return { error: data.error };
+  const hasData = !!data.cur && data.cur.rows > 0;
+  return { cur: data.cur, prev: data.prev, year: data.year, hasData, complete: hasData && coupangSettleCovered(data.cur) };
+}
+
+// 요약 리포트 부제 끝에 붙이는 안내 — 조회 기간의 매출내역이 없거나 덜 올라온 경우.
+function coupangSettleNotice(state) {
+  if (state.loading) return "";
+  if (state.error) return ` (구매확정 자료를 불러오지 못했습니다: ${state.error})`;
+  const dataTo = state.cur?.dataTo;
+  if (!state.hasData) return ` 이 기간의 매출내역이 없습니다${dataTo ? `(저장된 마지막 구매확정일 ${dataTo})` : ""}.`;
+  return state.complete ? "" : ` 매출내역이 기간 일부만 있어 전월·전년 비교를 보류합니다(저장 범위 ${state.cur.dataFrom} ~ ${dataTo}).`;
+}
+
+function coupangSettleCompareHtml(state, valueOf) {
+  const box = html => `<div class="metric-cmp">${html}</div>`;
+  if (state.loading) return box(`<span class="cmp">비교 데이터 불러오는 중...</span>`);
+  if (state.error || !state.hasData) return box(`<span class="cmp">매출내역 없음</span>`);
+  if (!state.complete) return box(`<span class="cmp">비교 보류(자료 일부)</span>`);
+  const line = (period, label) => coupangSettleCovered(period)
+    ? pctChangeChip(label, valueOf(state.cur), valueOf(period))
+    : `<span class="cmp">${esc(label)} 데이터 없음</span>`;
+  return box(line(state.prev, "전월") + line(state.year, "전년"));
+}
+
+// 상품군별 실제 매출 — 어느 상품군이 늘고 줄었는지(분류는 도넛차트와 같은 classifyProductCategory).
+function coupangSummaryCategoryHtml() {
+  const state = coupangSettleState();
+  if (state.loading) return `<div class="empty">구매확정 자료를 불러오는 중...</div>`;
+  if (state.error) return `<div class="empty">구매확정 자료를 불러오지 못했습니다: ${esc(state.error)}</div>`;
+  if (!state.hasData) return `<div class="empty">이 기간의 매출내역이 없습니다.</div>`;
+  const sumByCategory = period => {
+    const map = new Map();
+    (period?.options || []).forEach(option => {
+      // 쿠팡 아이소핑크 상품명은 "압축스티로폼 아이소핑크"처럼 스티로폼이 앞에 오는 것이 있어 아이소핑크로 바로잡는다.
+      const found = classifyProductCategory(option.productName);
+      const name = found === "스티로폼" && option.productName.includes("아이소핑크") ? "아이소핑크" : found;
+      const group = map.get(name) || { paid: 0, sales: 0, coupon: 0 };
+      group.paid += option.paid;
+      group.sales += option.sales;
+      group.coupon += option.coupon;
+      map.set(name, group);
+    });
+    return map;
+  };
+  const current = sumByCategory(state.cur);
+  const comparable = period => state.complete && coupangSettleCovered(period);
+  const previous = comparable(state.prev) ? sumByCategory(state.prev) : null;
+  const lastYear = comparable(state.year) ? sumByCategory(state.year) : null;
+  const names = new Set([...current.keys(), ...(previous?.keys() || []), ...(lastYear?.keys() || [])]);
+  const empty = { paid: 0, sales: 0, coupon: 0 };
+  const totalOf = map => [...map.values()].reduce((acc, g) => ({ paid: acc.paid + g.paid, sales: acc.sales + g.sales, coupon: acc.coupon + g.coupon }), { ...empty });
+  const total = totalOf(current);
+  const changeHtml = (now, map, name) => {
+    if (!map) return "-";
+    const before = name === null ? totalOf(map).paid : (map.get(name) || empty).paid;
+    if (!before) return now ? "신규" : "-";
+    const diff = now - before;
+    const rate = diff / before * 100;
+    return `<span class="summary-mover-delta ${diff >= 0 ? "up" : "down"}">${diff >= 0 ? "+" : ""}${rate.toFixed(1)}%</span>
+      <small style="color:var(--sub);">(${diff >= 0 ? "+" : ""}${money(diff)})</small>`;
+  };
+  const row = (label, group, name) => `<tr>
+    <td><b>${esc(label)}</b></td>
+    <td class="num"><b>${money(group.paid)}</b></td>
+    <td class="num">${formatPercentValue(total.paid ? group.paid / total.paid * 100 : 0)}</td>
+    <td class="num">${formatPercentValue(group.sales ? group.coupon / group.sales * 100 : 0)}</td>
+    <td class="num">${changeHtml(group.paid, previous, name)}</td>
+    <td class="num">${changeHtml(group.paid, lastYear, name)}</td>
+  </tr>`;
+  const rows = [...names]
+    .sort((a, b) => (current.get(b) || empty).paid - (current.get(a) || empty).paid)
+    .map(name => row(name, current.get(name) || empty, name))
+    .join("");
+  return `<div class="table-scroll inset boxed-table" style="overflow-x:auto;">
+    <table class="boxed-head">
+      <thead><tr><th>상품군</th><th>실제 매출</th><th>비중</th><th>쿠폰 비율</th><th>전월 대비</th><th>전년 대비</th></tr></thead>
+      <tbody>${rows}${row("합계", total, null)}</tbody>
+    </table>
+  </div>`;
 }
 
 async function loadCoupangSettle() {
@@ -1989,14 +2117,23 @@ function renderMetrics() {
   if (tab === "sales" && activePlatform === "coupang") {
     const t = coupangSalesTotals();
     const conv = t.views ? (t.orders / t.views) * 100 : 0;
-    const avgOrder = t.orders ? t.sales / t.orders : 0;
+    // 돈 지표는 매출내역(구매확정, 쿠폰 제외), 주문·방문·전환율은 판매실적(결제 기준)이다.
+    const settle = coupangSettleState();
+    const cur = settle.hasData ? settle.cur : null;
+    const paid = period => period.sales - period.coupon;
+    const orderValue = period => period.orders ? paid(period) / period.orders : 0;
     renderMetricDash([
-      { label: "쿠팡 매출", value: money(t.sales), note: "일별 요약 기준", cmp: metricCompareHtml(coupangSalesCompare, "sales", t.sales) },
-      { label: "주문", value: num(t.orders) + "건", note: `판매량 ${num(t.qty)}개`, cmp: metricCompareHtml(coupangSalesCompare, "orders", t.orders) },
+      { label: "실제 매출", value: cur ? money(paid(cur)) : "-",
+        note: cur ? `판매액 ${money(cur.sales)} - 쿠폰 ${money(cur.coupon)} · 구매확정 기준` : "구매확정 기준 · 판매액 - 판매자 쿠폰",
+        cmp: coupangSettleCompareHtml(settle, paid) },
+      { label: "정산금액", value: cur ? money(cur.settle) : "-", note: "배송비 정산 포함 · 광고비·원가·택배비 차감 전",
+        cmp: coupangSettleCompareHtml(settle, period => period.settle) },
+      { label: "객단가", value: cur ? money(orderValue(cur)) : "-", note: cur ? `실제 매출 ÷ 구매확정 주문 ${num(cur.orders)}건` : "실제 매출 ÷ 구매확정 주문",
+        cmp: coupangSettleCompareHtml(settle, orderValue) },
+      { label: "주문", value: num(t.orders) + "건", note: `판매실적 기준 · 판매량 ${num(t.qty)}개`, cmp: metricCompareHtml(coupangSalesCompare, "orders", t.orders) },
       { label: "방문자", value: num(t.visitors) + "명", note: `조회 ${num(t.views)}회`, cmp: metricCompareHtml(coupangSalesCompare, "visitors", t.visitors) },
       { label: "구매전환율", value: formatPercentValue(conv), note: "주문 ÷ 조회", cmp: metricCompareHtml(coupangSalesCompare, "convRate", conv, "rate") },
-      { label: "객단가", value: money(avgOrder), note: "매출 ÷ 주문", cmp: metricCompareHtml(coupangSalesCompare, "avgOrder", avgOrder) },
-    ], "", "요약 리포트", "주요 지표를 통해 내 계정 현황을 간편하게 진단하고, 개선이 필요한 부분을 찾아보세요.");
+    ], "", "요약 리포트", "매출·정산·객단가는 쿠폰을 뺀 구매확정 기준, 주문·방문·전환율은 판매실적 기준입니다." + coupangSettleNotice(settle), "six");
     // 전기간·전년 비교(매출 상승/하락 등)는 이제 요약 대시보드 타일 밑이 아니라 "요약분석" 탭의
     // 전용 카드(coupangSummaryCardHtml)로 옮겨서 더 넓게 보여준다.
     return;
@@ -2054,12 +2191,12 @@ function renderMetrics() {
 // 근거 설명은 항상 보이는 텍스트 대신 키워드분석(.ins-info/.ins-tip)처럼 타이틀 옆 물음표 툴팁으로만 표시.
 // title을 주면(네이버 판매분석의 "요약 리포트") 아래 미니 카드들(.summary-mini-card)과 똑같이
 // 제목→구분선→내용 박스로 감싸고, 안 주면(다른 플랫폼/탭) 기존 .rank-dash 박스 그대로 쓴다.
-function renderMetricDash(tiles, moversHtml = "", title = "", subtitle = "") {
+function renderMetricDash(tiles, moversHtml = "", title = "", subtitle = "", gridClass = "") {
   // 네이버 판매분석에서 요약분석 탭이 아닐 땐 이 대시보드를 숨기는데(applyMainNavTab 참고),
   // 다른 플랫폼/탭으로 넘어왔을 때도 계속 숨겨진 채로 남지 않도록 항상 먼저 보이는 상태로 되돌린다.
   document.getElementById("metricGrid").style.display = "";
   const tilesHtml = `
-    <div class="rank-dash-tiles">
+    <div class="rank-dash-tiles${gridClass ? " " + gridClass : ""}">
       ${tiles.map(t => `
         <div class="dash-tile">
           <div class="dash-label">${esc(t.label)}<span class="dash-info">?<span class="dash-tip">${esc(t.note)}</span></span></div>
@@ -3060,30 +3197,47 @@ function coupangItemDataTableHtml() {
 
 // 쿠팡 "요약분석" 탭 — 매출분석의 naverSummaryCardHtml과 동일한 구성(전기간·전년 비교 +
 // 핵심 지표 TOP3)으로 맞춘다. 쿠팡은 유입경로 데이터가 없어 그 카드만 제외했다.
+// 쿠팡 옵션명은 "상품명, 옵션" 꼴이라 앞부분이 같아 잘리면 구분이 안 된다 — 요약분석 목록에서는 옵션을 앞으로 보낸다.
+function coupangSummaryName(item) {
+  const full = item.optionName || "";
+  const product = item.productName || "";
+  const option = product && full.startsWith(product) ? full.slice(product.length).replace(/^[\s,]+/, "") : "";
+  return option ? `${option} · ${product}` : coupangMoverName(item);
+}
+
+// 매출 상승·하락은 조회 기간의 구매확정 실제 매출, 조회 상승·하락은 최신 상품별 스냅샷 기준이다.
 function coupangSummaryMoversCardsHtml() {
-  if (!coupangItemCompare.latestPeriod || coupangItemCompare.key !== coupangItemBaseKey()) {
-    return `<div class="empty">비교 데이터를 불러오는 중...</div>`;
-  }
-  const period = coupangItemCompare[salesMoverPeriod];
-  if (!period || !period.hasData) return `<div class="empty">비교할 데이터가 없습니다.</div>`;
   const urlFn = item => coupangProductUrl(item);
-  const salesMoves = buildMovers(coupangItemCompare.latestItems, period.items, r => r.optionId, "sales", SALES_MOVER_MIN_SALES, SUMMARY_EXPANDED_LIMIT);
-  const viewMoves = buildMovers(coupangItemCompare.latestItems, period.items, r => r.optionId, "views", SALES_MOVER_MIN_VISITS, SUMMARY_EXPANDED_LIMIT);
+  const settle = coupangSettleState();
+  const settlePeriod = settle[salesMoverPeriod];
+  const salesReason = settle.loading ? "구매확정 자료를 불러오는 중..."
+    : settle.error ? "구매확정 자료를 불러오지 못했습니다."
+    : !settle.complete ? "이 기간의 매출내역이 다 올라오지 않아 비교하지 않습니다."
+    : !coupangSettleCovered(settlePeriod) ? "비교할 매출내역이 없습니다." : "";
+  const salesMoves = salesReason ? { rising: [], falling: [] }
+    : buildMovers(settle.cur.options, settlePeriod.options, r => r.optionId, "paid", SALES_MOVER_MIN_SALES, SUMMARY_EXPANDED_LIMIT);
+  const itemReady = coupangItemCompare.latestPeriod && coupangItemCompare.key === coupangItemBaseKey();
+  const itemPeriod = itemReady ? coupangItemCompare[salesMoverPeriod] : null;
+  const viewReason = !itemReady ? "상품별 스냅샷을 불러오는 중..." : !itemPeriod || !itemPeriod.hasData ? "비교할 스냅샷이 없습니다." : "";
+  const viewMoves = viewReason ? { rising: [], falling: [] }
+    : buildMovers(coupangItemCompare.latestItems, itemPeriod.items, r => r.optionId, "views", SALES_MOVER_MIN_VISITS, SUMMARY_EXPANDED_LIMIT);
+  const views = v => num(v) + "회";
   const cards = [
-    moverMiniCardHtml("mover-coupang-sales-up", "매출 상승", "최신 스냅샷 기준 매출이 크게 늘어난 옵션이에요", salesMoves.rising, coupangMoverName, money, urlFn),
-    moverMiniCardHtml("mover-coupang-sales-down", "매출 하락", "최신 스냅샷 기준 매출이 크게 줄어든 옵션이에요", salesMoves.falling, coupangMoverName, money, urlFn),
-    moverMiniCardHtml("mover-coupang-view-up", "조회 상승", "최신 스냅샷 기준 조회가 크게 늘어난 옵션이에요", viewMoves.rising, coupangMoverName, v => num(v) + "회", urlFn),
-    moverMiniCardHtml("mover-coupang-view-down", "조회 하락", "최신 스냅샷 기준 조회가 크게 줄어든 옵션이에요", viewMoves.falling, coupangMoverName, v => num(v) + "회", urlFn),
+    moverMiniCardHtml("mover-coupang-sales-up", "실제 매출 상승", salesReason || "조회 기간의 실제 매출이 크게 늘어난 옵션이에요", salesMoves.rising, coupangSummaryName, money, urlFn),
+    moverMiniCardHtml("mover-coupang-sales-down", "실제 매출 하락", salesReason || "조회 기간의 실제 매출이 크게 줄어든 옵션이에요", salesMoves.falling, coupangSummaryName, money, urlFn),
+    moverMiniCardHtml("mover-coupang-view-up", "조회 상승", viewReason || "최신 스냅샷 기준 조회가 크게 늘어난 옵션이에요", viewMoves.rising, coupangSummaryName, views, urlFn),
+    moverMiniCardHtml("mover-coupang-view-down", "조회 하락", viewReason || "최신 스냅샷 기준 조회가 크게 줄어든 옵션이에요", viewMoves.falling, coupangSummaryName, views, urlFn),
   ].join("");
   return `<div class="summary-top3-row-wrap summary-mover-grid">${cards}</div>`;
 }
 
 function coupangSummaryTop3RowsHtml() {
+  const settle = coupangSettleState();
+  const byPaid = settle.hasData ? settle.cur.options.filter(r => r.paid > 0) : []; // 서버가 실제 매출 순으로 준다
   const items = (coupangItemCompare.latestItems && coupangItemCompare.latestItems.length) ? coupangItemCompare.latestItems : coupangItemRows;
-  const bySales = [...items].sort((a, b) => b.sales - a.sales);
   const byOrders = [...items].sort((a, b) => b.orders - a.orders);
-  const salesCard = top3ListHtml("coupang-top3-sales", "매출 TOP3 · 옵션", bySales, coupangMoverName, r => r.sales, money, r => coupangProductUrl(r));
-  const orderCard = top3ListHtml("coupang-top3-orders", "주문 TOP3 · 옵션", byOrders, coupangMoverName, r => r.orders, v => num(v) + "건", r => coupangProductUrl(r));
+  const salesCard = top3ListHtml("coupang-top3-sales", "실제 매출 TOP3 · 옵션", byPaid, coupangSummaryName, r => r.paid, money, r => coupangProductUrl(r));
+  const orderCard = top3ListHtml("coupang-top3-orders", "주문 TOP3 · 옵션 (최신 스냅샷)", byOrders, coupangSummaryName, r => r.orders, v => num(v) + "건", r => coupangProductUrl(r));
   return `<div class="summary-top3-row-wrap">${salesCard}${orderCard}</div>`;
 }
 
@@ -3102,8 +3256,9 @@ function coupangSummaryCardHtml() {
     `<div class="summary-mini-card app-card">${titleRow(title, subtitle, rightHtml)}${divider}${body(content)}</div>`;
 
   const cards = [
-    miniCard("전월·전년 비교", "최신 상품별 스냅샷 기준으로 매출·조회가 크게 늘거나 줄어든 옵션을 확인하세요.", coupangSummaryMoversCardsHtml(), salesMoverPeriodToggleHtml()),
-    miniCard("핵심 지표 TOP3", "매출·주문 기준으로 가장 성과가 좋은 옵션을 모아봤어요.", coupangSummaryTop3RowsHtml()),
+    miniCard("상품군별 실제 매출", "조회 기간의 구매확정 실제 매출(쿠폰 제외)을 전월·전년과 비교합니다.", coupangSummaryCategoryHtml()),
+    miniCard("전월·전년 비교", "실제 매출·조회가 크게 늘거나 줄어든 옵션을 확인하세요.", coupangSummaryMoversCardsHtml(), salesMoverPeriodToggleHtml()),
+    miniCard("핵심 지표 TOP3", "실제 매출·주문 기준으로 가장 성과가 좋은 옵션을 모아봤어요.", coupangSummaryTop3RowsHtml()),
     miniCard("전체 데이터 도구 보기", "살펴보면 좋을 데이터 분석 도구들을 모아봤어요. 클릭하면 해당 데이터 도구로 연결됩니다.", coupangSummaryToolLinksHtml()),
   ].join("");
 
@@ -3345,6 +3500,8 @@ function renderCoupangSalesPanel() {
     renderCoupangSettleBody();
   });
   if (coupangSettle.months === null) loadCoupangSettle();
+  // 조회 기간이 바뀌었으면 요약분석의 구매확정 자료를 다시 읽는다(같은 기간은 실패해도 반복하지 않음).
+  if (activePlatform === "coupang" && coupangSettlePeriods.key !== currentAdLoadKey()) loadCoupangSettlePeriods();
   document.getElementById("coupangItemFile").addEventListener("change", e => {
     const file = e.target.files?.[0];
     if (file) importCoupangItemFile(file);
