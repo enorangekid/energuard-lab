@@ -1188,7 +1188,9 @@ function parseCoupangSettleRows(rawRows) {
     if (confirmDate > month.last) month.last = confirmDate;
     months.set(confirmDate.slice(0, 7), month);
     lines++;
-    add(confirmDate, payDate, optionId, norm(row["상품명"]), norm(row["옵션명"]), {
+    // 일부 파일(2025년~2026년 4월 확인)은 상품명·옵션명이 큰따옴표로 감싸여 온다.
+    const nameOf = value => norm(value).replace(/^"(.*)"$/, "$1");
+    add(confirmDate, payDate, optionId, nameOf(row["상품명"]), nameOf(row["옵션명"]), {
       ...values,
       orders: firstLine ? 1 : 0,
       qty: toNumber(row["판매수량"]) - Math.abs(toNumber(row["환불수량"])),
@@ -2272,12 +2274,9 @@ function naverVisitChannelBarHtml() {
     </div>`;
 }
 
-// ── 매출 상승·하락 TOP — 랭킹추적의 "상승 TOP/하락 TOP"(moveScore/buildNotableProducts)과 같은 개념을
-// 네이버 상품별 매출 데이터에 적용한다. "급증/급감"은 어느 정도 꾸준히 팔리던 상품이 크게 움직인 경우를
-// 보려는 것이므로, 두 기간 다 minFloor 이상 팔린(또는 유입된) 항목만 대상으로 한다 — 안 팔리던 게 갑자기
-// 팔리거나(신규) 아예 끊긴(중단) 경우는 성격이 다른 신호라서 여기서는 제외한다.
-// 변화율이 SALES_MOVER_MIN_PCT 이상이어야 "급"으로 인정 — 기준 미달이면 억지로 채우지 않고 그 줄을 비워둔다.
-const SALES_MOVER_MIN_PCT = 30;
+// ── 매출·유입 상승·하락 TOP — 늘거나 줄어든 크기(금액·횟수)가 큰 순서로 보여준다(2026-12-01 사용자 지시).
+// 변화율로 줄을 세우면 몇만 원짜리가 몇 배 뛴 것이 위로 올라와 정작 매출을 움직인 상품이 가려진다.
+// 한쪽 기간에만 있는(신규·중단) 항목도 크기가 크면 중요한 변화라 포함하고, 두 기간 모두 minFloor 미만인 것만 뺀다.
 const SALES_MOVER_MIN_SALES = 10000; // 상품 매출 비교 시 노이즈 컷(원)
 
 // limit 기본값 3(칩으로 나열하는 쿠팡 등 기존 화면 그대로 유지) — 네이버 요약분석의 "순위 더보기"처럼
@@ -2292,15 +2291,18 @@ function buildMovers(curList, prevList, idFn, valueKey, minFloor, limit = 3) {
     const prev = prevMap.get(id);
     const curVal = cur ? Number(cur[valueKey]) || 0 : 0;
     const prevVal = prev ? Number(prev[valueKey]) || 0 : 0;
-    if (curVal < minFloor || prevVal < minFloor) return;
-    const pct = (curVal - prevVal) / prevVal * 100;
-    if (Math.abs(pct) < SALES_MOVER_MIN_PCT) return;
-    moves.push({ item: cur, curVal, prevVal, pct });
+    const diff = curVal - prevVal;
+    if (!diff || Math.max(curVal, prevVal) < minFloor) return;
+    moves.push({ item: cur || prev, curVal, prevVal, diff, pct: prevVal > 0 ? diff / prevVal * 100 : null });
   });
-  const rising = moves.filter(m => m.pct > 0).sort((a, b) => b.pct - a.pct).slice(0, limit);
-  const falling = moves.filter(m => m.pct < 0).sort((a, b) => a.pct - b.pct).slice(0, limit);
+  const rising = moves.filter(m => m.diff > 0).sort((a, b) => b.diff - a.diff).slice(0, limit);
+  const falling = moves.filter(m => m.diff < 0).sort((a, b) => a.diff - b.diff).slice(0, limit);
   return { rising, falling };
 }
+
+// 상승·하락 항목의 표시 — 앞에는 늘거나 줄어든 크기, 변화율은 보조 정보로 덧붙인다(비교 기간에 없던 것은 "신규").
+const moverDeltaText = (m, valueFmt) => `${m.diff > 0 ? "▲" : "▼"}${valueFmt(Math.abs(m.diff))}`;
+const moverRateText = m => m.pct === null ? "신규" : `${m.pct > 0 ? "+" : ""}${m.pct.toFixed(0)}%`;
 
 // 네이버 상품성과의 productId는 "채널상품번호"(숫자)라서 스마트스토어 상품 링크를 그대로 만들 수 있다.
 // 채널상품번호가 없어 상품명으로 대체된 경우(숫자가 아님)는 링크를 만들지 않는다.
@@ -2334,13 +2336,12 @@ function coupangProductUrl(row) {
 // 랭킹추적 요약 대시보드의 dashMoverChip/dashProductChip과 동일하게, 링크가 있으면 칩 전체를 <a>로 감싼다
 // (텍스트만 링크가 아니라 칩 하나가 통째로 클릭 영역이고, 호버 시 칩 테두리·배경이 바뀌는 것도 그쪽과 동일).
 function moverChip(m, nameFn, valueFmt, urlFn) {
-  const cls = m.pct > 0 ? "up" : "down";
-  const deltaText = `${m.pct > 0 ? "▲" : "▼"}${Math.abs(m.pct).toFixed(0)}%`;
+  const cls = m.diff > 0 ? "up" : "down";
   const name = nameFn(m.item);
   const url = urlFn ? urlFn(m.item) : "";
   const inner = `<span class="dash-mover-name" title="${esc(name)}">${esc(name)}</span>
-    <span class="dash-mover-delta ${cls}">${deltaText}</span>
-    <span class="dash-mover-value">${valueFmt(m.prevVal)} → ${valueFmt(m.curVal)}</span>`;
+    <span class="dash-mover-delta ${cls}">${moverDeltaText(m, valueFmt)}</span>
+    <span class="dash-mover-value">${valueFmt(m.prevVal)} → ${valueFmt(m.curVal)} (${moverRateText(m)})</span>`;
   return url
     ? `<a class="dash-mover-chip" href="${esc(url)}" target="_blank" rel="noopener">${inner}</a>`
     : `<span class="dash-mover-chip">${inner}</span>`;
@@ -2413,8 +2414,7 @@ function moverMiniCardHtml(key, title, subtitle, moves, nameFn, valueFmt, urlFn)
     ? list.map((m, i) => {
       const name = nameFn(m.item);
       const url = urlFn ? urlFn(m.item) : "";
-      const cls = m.pct > 0 ? "up" : "down";
-      const deltaText = `${m.pct > 0 ? "▲" : "▼"}${Math.abs(m.pct).toFixed(0)}%`;
+      const cls = m.diff > 0 ? "up" : "down";
       const nameHtml = url
         ? `<a class="summary-top3-name" href="${esc(url)}" target="_blank" rel="noopener" title="${esc(name)}">${esc(name)}</a>`
         : `<span class="summary-top3-name" title="${esc(name)}">${esc(name)}</span>`;
@@ -2422,12 +2422,12 @@ function moverMiniCardHtml(key, title, subtitle, moves, nameFn, valueFmt, urlFn)
         <div class="summary-mover-row-main">
           <span class="summary-top3-rank">${i + 1}</span>
           ${nameHtml}
-          <span class="summary-mover-delta ${cls}">${deltaText}</span>
+          <span class="summary-mover-delta ${cls}">${moverDeltaText(m, valueFmt)}</span>
         </div>
-        <div class="summary-mover-row-detail">${valueFmt(m.prevVal)} → ${valueFmt(m.curVal)}</div>
+        <div class="summary-mover-row-detail">${valueFmt(m.prevVal)} → ${valueFmt(m.curVal)} (${moverRateText(m)})</div>
       </div>`;
     }).join("")
-    : `<div class="empty">비교 기준을 넘는 변동이 없습니다.</div>`;
+    : `<div class="empty">표시할 변동이 없습니다.</div>`;
   return `<div class="summary-top3-card">
     <div class="summary-top3-title">${esc(title)}</div>
     <div class="summary-mover-subtitle">${esc(subtitle)}</div>
@@ -2445,10 +2445,10 @@ function naverSummaryMoversCardsHtml() {
   const productMoves = buildMovers(naverStat.products, period.products || [], r => r.productId, "salesTotal", SALES_MOVER_MIN_SALES, SUMMARY_EXPANDED_LIMIT);
   const pathMoves = buildMovers(naverStat.visitPaths, period.visitPaths || [], r => `${r.path1}|${r.path2}`, "visits", SALES_MOVER_MIN_VISITS, SUMMARY_EXPANDED_LIMIT);
   const cards = [
-    moverMiniCardHtml("mover-sales-up", "매출 상승", "이번 기간 매출이 크게 늘어난 상품이에요", productMoves.rising, productMoverName, money, item => naverProductUrl(item.productId)),
-    moverMiniCardHtml("mover-sales-down", "매출 하락", "이번 기간 매출이 크게 줄어든 상품이에요", productMoves.falling, productMoverName, money, item => naverProductUrl(item.productId)),
-    moverMiniCardHtml("mover-visit-up", "유입 상승", "이번 기간 방문이 크게 늘어난 경로예요", pathMoves.rising, pathMoverName, v => num(v) + "회"),
-    moverMiniCardHtml("mover-visit-down", "유입 하락", "이번 기간 방문이 크게 줄어든 경로예요", pathMoves.falling, pathMoverName, v => num(v) + "회"),
+    moverMiniCardHtml("mover-sales-up", "매출 상승", "매출이 많이 늘어난 금액 순이에요", productMoves.rising, productMoverName, money, item => naverProductUrl(item.productId)),
+    moverMiniCardHtml("mover-sales-down", "매출 하락", "매출이 많이 줄어든 금액 순이에요", productMoves.falling, productMoverName, money, item => naverProductUrl(item.productId)),
+    moverMiniCardHtml("mover-visit-up", "유입 상승", "방문이 많이 늘어난 순이에요", pathMoves.rising, pathMoverName, v => num(v) + "회"),
+    moverMiniCardHtml("mover-visit-down", "유입 하락", "방문이 많이 줄어든 순이에요", pathMoves.falling, pathMoverName, v => num(v) + "회"),
   ].join("");
   return `<div class="summary-top3-row-wrap summary-mover-grid">${cards}</div>`;
 }
@@ -2915,7 +2915,7 @@ const CUSTOM_PRODUCT_CATEGORIES = [
   { name: "아이소핑크", keywords: ["아이소핑크"] },
   { name: "스티로폼", keywords: ["스티로폼", "EPS"] },
   { name: "열반사단열재", keywords: ["열반사"] },
-  { name: "단열벽지", keywords: ["단열벽지"] },
+  { name: "단열벽지", keywords: ["단열벽지", "단열 벽지"] }, // 쿠팡 10M·20M 롤 상품명은 "단열 벽지"로 띄어 쓴다
   { name: "창문형 단열재", keywords: ["창문"] },
 ];
 // 아이소핑크는 이름 그대로 핑크 계열로. 단열벽지는 원래 초록이라 스티로폼(아쿠아)과 헷갈려서 파란색으로 교체.
@@ -3223,10 +3223,10 @@ function coupangSummaryMoversCardsHtml() {
     : buildMovers(coupangItemCompare.latestItems, itemPeriod.items, r => r.optionId, "views", SALES_MOVER_MIN_VISITS, SUMMARY_EXPANDED_LIMIT);
   const views = v => num(v) + "회";
   const cards = [
-    moverMiniCardHtml("mover-coupang-sales-up", "실제 매출 상승", salesReason || "조회 기간의 실제 매출이 크게 늘어난 옵션이에요", salesMoves.rising, coupangSummaryName, money, urlFn),
-    moverMiniCardHtml("mover-coupang-sales-down", "실제 매출 하락", salesReason || "조회 기간의 실제 매출이 크게 줄어든 옵션이에요", salesMoves.falling, coupangSummaryName, money, urlFn),
-    moverMiniCardHtml("mover-coupang-view-up", "조회 상승", viewReason || "최신 스냅샷 기준 조회가 크게 늘어난 옵션이에요", viewMoves.rising, coupangSummaryName, views, urlFn),
-    moverMiniCardHtml("mover-coupang-view-down", "조회 하락", viewReason || "최신 스냅샷 기준 조회가 크게 줄어든 옵션이에요", viewMoves.falling, coupangSummaryName, views, urlFn),
+    moverMiniCardHtml("mover-coupang-sales-up", "실제 매출 상승", salesReason || "실제 매출이 많이 늘어난 금액 순이에요", salesMoves.rising, coupangSummaryName, money, urlFn),
+    moverMiniCardHtml("mover-coupang-sales-down", "실제 매출 하락", salesReason || "실제 매출이 많이 줄어든 금액 순이에요", salesMoves.falling, coupangSummaryName, money, urlFn),
+    moverMiniCardHtml("mover-coupang-view-up", "조회 상승", viewReason || "최신 스냅샷 기준, 조회가 많이 늘어난 순이에요", viewMoves.rising, coupangSummaryName, views, urlFn),
+    moverMiniCardHtml("mover-coupang-view-down", "조회 하락", viewReason || "최신 스냅샷 기준, 조회가 많이 줄어든 순이에요", viewMoves.falling, coupangSummaryName, views, urlFn),
   ].join("");
   return `<div class="summary-top3-row-wrap summary-mover-grid">${cards}</div>`;
 }
@@ -5883,7 +5883,7 @@ function reportMomentumNote(period, valueFn) {
 const REPORT_PRODUCT_FAMILIES = [
   { name: "우레탄뿜칠·폼", keywords: ["우레탄", "라이트폼", "타이거폼", "폼본드", "폼건", "폼총"] },
   { name: "열선커터·절단기", keywords: ["열선커터", "커터", "절단기", "재단기", "커팅기", "열선칼"] },
-  { name: "단열벽지", keywords: ["단열벽지"] },
+  { name: "단열벽지", keywords: ["단열벽지", "단열 벽지"] },
   { name: "열반사단열재", keywords: ["열반사", "은박"] },
   { name: "아이소핑크(XPS)", keywords: ["아이소핑크", "압출법"] },
   { name: "스티로폼(EPS)", keywords: ["스티로폼", "EPS", "비드법"] },
