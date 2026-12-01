@@ -712,6 +712,7 @@ let coupangPlacement = ""; // "" = 전체, "검색 영역", "비검색 영역"
 let coupangSalesRows = []; // 셀러 인사이트 일별 요약 (Supabase)
 let coupangSalesLoadKey = "";
 let coupangSalesLoading = false;
+let coupangSettle = { months: null, loading: false, error: "", year: "" }; // 매출내역(구매확정) 월별 합계
 let coupangItemPeriods = []; // 상품별 스냅샷 기간 목록
 let coupangItemPeriod = ""; // "from|to"
 // 상품별 엑셀 업로드 시 "이 파일이 몇 월 데이터인지"를 상단 공용 달력(dateFrom/dateTo)에서
@@ -1115,6 +1116,218 @@ function parseCoupangSalesRows(rawRows) {
       sales: toNumber(pick(row, ["매출"])),
     };
   }).filter(Boolean);
+}
+
+// 쿠팡 윙 "매출내역(구매확정)" MSF_PURCHASE_REVENUE_DETAIL 엑셀. 셀러 인사이트의 매출은 판매자 쿠폰을
+// 빼기 전 금액이라, 실제 매출·수수료·정산금액은 이 파일로 계산한다. 주문번호·구매자명은 서버로 보내지 않고
+// (구매확정일, 결제완료일, 옵션ID)별 합계만 보낸다. 배송비 줄은 같은 주문의 첫 상품 줄 날짜에 붙인다.
+const COUPANG_SETTLE_HEADERS = ["주문번호", "상품명", "옵션 ID", "판매수량", "환불수량", "판매액", "판매자 할인쿠폰(A+B)", "판매수수료", "정산금액", "결제완료일", "구매확정일"];
+const COUPANG_SETTLE_AMOUNTS = ["sales", "coupon", "couponDownload", "fee", "adjust", "settle"];
+
+function parseCoupangSettleRows(rawRows) {
+  if (!rawRows.length || !COUPANG_SETTLE_HEADERS.every(header => header in rawRows[0])) {
+    return { error: "매출내역(구매확정) 형식을 인식하지 못했습니다. 윙에서 받은 MSF_PURCHASE_REVENUE_DETAIL 엑셀인지 확인해 주세요." };
+  }
+  const groups = new Map();
+  const orderDates = new Map(); // 주문번호 → 첫 상품 줄의 날짜
+  const months = new Map(); // "YYYY-MM" → { count, last }
+  const shipping = [];
+  let lines = 0;
+  // 정산금액 검산은 주문 단위로 한다 — 기본·추가 배송료 두 줄은 줄마다 몇 원씩 어긋나도 합치면 맞는다.
+  const orderGaps = new Map();
+  const add =(confirmDate, payDate, optionId, productName, optionName, values) => {
+    const key = `${confirmDate}|${payDate}|${optionId}`;
+    let group = groups.get(key);
+    if (!group) {
+      group = { confirmDate, payDate, optionId, productName, optionName, orders: 0, qty: 0 };
+      COUPANG_SETTLE_AMOUNTS.forEach(field => { group[field] = 0; });
+      groups.set(key, group);
+    }
+    group.orders += values.orders || 0;
+    group.qty += values.qty || 0;
+    COUPANG_SETTLE_AMOUNTS.forEach(field => { group[field] += values[field]; });
+  };
+  for (let index = 0; index < rawRows.length; index++) {
+    const row = rawRows[index];
+    const orderId = String(row["주문번호"] ?? "").trim();
+    const optionId = String(row["옵션 ID"] ?? "").trim();
+    const values = {
+      sales: toNumber(row["판매액"]),
+      coupon: toNumber(row["판매자 할인쿠폰(A+B)"]),
+      couponDownload: toNumber(row["판매자 할인쿠폰(B.다운로드)"]),
+      fee: toNumber(row["판매수수료"]),
+      adjust: toNumber(row["서비스이용료소급분"]) + toNumber(row["마이샵수수료할인"]),
+      settle: toNumber(row["정산금액"]),
+    };
+    const hasAmount = COUPANG_SETTLE_AMOUNTS.some(field => values[field]);
+    const gap = values.settle - (values.sales - values.coupon - values.fee + values.adjust);
+    orderGaps.set(orderId, (orderGaps.get(orderId) || 0) + gap);
+    if (optionId.startsWith("<")) { // <기본배송료>, <추가배송료>
+      if (hasAmount) shipping.push({ orderId, values });
+      continue;
+    }
+    if (!optionId && !hasAmount) continue; // 빈 줄
+    const confirmDate = toDate(row["구매확정일"]);
+    const payDate = toDate(row["결제완료일"]);
+    if (!optionId || !confirmDate || !payDate) return { error: `${index + 2}번째 줄의 옵션 ID 또는 날짜를 읽지 못했습니다.` };
+    const firstLine = !orderDates.has(orderId);
+    if (firstLine) orderDates.set(orderId, { confirmDate, payDate });
+    const month = months.get(confirmDate.slice(0, 7)) || { count: 0, last: confirmDate };
+    month.count++;
+    if (confirmDate > month.last) month.last = confirmDate;
+    months.set(confirmDate.slice(0, 7), month);
+    lines++;
+    add(confirmDate, payDate, optionId, norm(row["상품명"]), norm(row["옵션명"]), {
+      ...values,
+      orders: firstLine ? 1 : 0,
+      qty: toNumber(row["판매수량"]) - Math.abs(toNumber(row["환불수량"])),
+    });
+  }
+  if (!lines) return { error: "상품 줄이 없습니다." };
+  // 상품 줄과 이어지지 않는 배송비는 줄이 가장 많은 달의 마지막 구매확정일에 넣어 월 합계를 맞춘다.
+  const mainLast = [...months.values()].sort((a, b) => b.count - a.count)[0].last;
+  shipping.forEach(({ orderId, values }) => {
+    const dates = orderDates.get(orderId) || { confirmDate: mainLast, payDate: mainLast };
+    add(dates.confirmDate, dates.payDate, "__shipping__", "배송비", "", values);
+  });
+  const rows = [...groups.values()];
+  const confirmDates = rows.map(row => row.confirmDate).sort();
+  const mismatch = [...orderGaps.values()].filter(gap => Math.abs(gap) > 2).length;
+  return { rows, lines, mismatch,dateFrom: confirmDates[0], dateTo: confirmDates[confirmDates.length - 1] };
+}
+
+async function importCoupangSettleFiles(files) {
+  const status = document.getElementById("adStatus");
+  const saved = [];
+  try {
+    for (const file of files) {
+      if (/MSF_PAYMENT/i.test(file.name)) throw new Error(`${file.name}: 지급(PAYMENT) 파일입니다. 구매확정(MSF_PURCHASE) 파일을 올려 주세요.`);
+      status.className = "status";
+      status.textContent = `${file.name} 저장 중... (${saved.length + 1}/${files.length})`;
+      const parsed = parseCoupangSettleRows(await readWorkbookRows(file));
+      if (parsed.error) throw new Error(`${file.name}: ${parsed.error}`);
+      if (parsed.mismatch && !confirm(`${file.name}\n\n주문 ${num(parsed.mismatch)}건은 "판매액 - 쿠폰 - 수수료"가 정산금액과 다릅니다. 그래도 저장할까요?`)) continue;
+      const payload = { action: "coupangSettleUpload", rows: parsed.rows };
+      let result = await callAdFn(payload);
+      if (result.needsConfirm) {
+        if (!confirm(`${file.name}\n\n${result.dateFrom} ~ ${result.dateTo}에 저장된 판매액(${money(result.existingSales)})이 새 파일(${money(result.incomingSales)})보다 큽니다.\n파일에 일부 기간이나 상품만 들어 있지 않은지 확인해 주세요. 새 파일로 바꿀까요?`)) continue;
+        result = await callAdFn({ ...payload, force: true });
+      }
+      saved.push(`${result.dateFrom}~${result.dateTo}`);
+    }
+    status.className = "status ok";
+    status.textContent = saved.length
+      ? `쿠팡 매출내역 ${num(saved.length)}개 파일 저장 완료 (${saved.join(", ")})`
+      : "저장한 매출내역 파일이 없습니다.";
+  } catch (e) {
+    status.className = "status error";
+    status.textContent = "매출내역 업로드 실패: " + String(e.message || e) + (saved.length ? ` · 앞의 ${num(saved.length)}개 파일은 저장됐습니다.` : "");
+  }
+  loadCoupangSettle();
+}
+
+async function loadCoupangSettle() {
+  if (coupangSettle.loading) return;
+  coupangSettle.loading = true;
+  coupangSettle.error = "";
+  try {
+    const data = await callAdFn({ action: "coupangSettleSummary" });
+    coupangSettle.months = data.items || [];
+  } catch (e) {
+    coupangSettle.months = [];
+    coupangSettle.error = String(e.message || e);
+  }
+  coupangSettle.loading = false;
+  renderCoupangSettleBody();
+}
+
+function renderCoupangSettleBody() {
+  const body = document.getElementById("coupangSettleBody");
+  if (body) body.innerHTML = coupangSettleBodyHtml();
+}
+
+// 구매확정 월별 표 — 상단 조회 기간과 관계없이 고른 해의 달을 전년 같은 달과 나란히 보여 준다.
+function coupangSettleBodyHtml() {
+  if (coupangSettle.months === null) return `<div class="empty">불러오는 중...</div>`;
+  if (coupangSettle.error) return `<div class="empty">구매확정 정산 자료를 불러오지 못했습니다: ${esc(coupangSettle.error)}</div>`;
+  if (!coupangSettle.months.length) return `<div class="empty">저장된 매출내역이 없습니다. 윙에서 받은 매출내역(구매확정) 엑셀을 업로드해 주세요.</div>`;
+  const byMonth = new Map(coupangSettle.months.map(item => [item.month, item]));
+  const years = [...new Set(coupangSettle.months.map(item => item.month.slice(0, 4)))].sort().reverse();
+  const year = years.includes(coupangSettle.year) ? coupangSettle.year : years[0];
+  const paidOf = item => item.sales - item.coupon;
+  const changeHtml = (current, previous) => {
+    if (!previous) return "-";
+    const rate = (current / previous - 1) * 100;
+    return `<span class="summary-mover-delta ${rate >= 0 ? "up" : "down"}">${rate >= 0 ? "+" : ""}${rate.toFixed(1)}%</span>`;
+  };
+  const cells = (item, previousPaid, change) => {
+    const paid = paidOf(item);
+    return `
+      <td class="num"><b>${money(paid)}</b></td>
+      <td class="num">${previousPaid ? money(previousPaid) : "-"}</td>
+      <td class="num">${change}</td>
+      <td class="num">${money(item.sales)}</td>
+      <td class="num">${money(item.coupon)}</td>
+      <td class="num">${formatPercentValue(item.sales ? item.coupon / item.sales * 100 : 0)}</td>
+      <td class="num">${money(item.fee)}</td>
+      <td class="num">${money(item.settle + item.shipSettle)}</td>
+      <td class="num">${num(item.orders)}</td>
+      <td class="num">${money(item.orders ? paid / item.orders : 0)}</td>`;
+  };
+  const total = { sales: 0, coupon: 0, fee: 0, settle: 0, shipSettle: 0, orders: 0 };
+  let comparedPaid = 0;
+  let previousTotal = 0;
+  const rows = coupangSettle.months.filter(item => item.month.startsWith(year)).map(item => {
+    const previous = byMonth.get(`${Number(year) - 1}${item.month.slice(4)}`);
+    Object.keys(total).forEach(key => { total[key] += item[key]; });
+    if (previous) { comparedPaid += paidOf(item); previousTotal += paidOf(previous); }
+    const monthNo = Number(item.month.slice(5));
+    const monthDays = new Date(Date.UTC(Number(year), monthNo, 0)).getUTCDate();
+    const lastDay = Number(item.lastDate.slice(8, 10));
+    const partial = lastDay < monthDays - 3 ? ` <small>(~${monthNo}/${lastDay})</small>` : "";
+    return `<tr><td><b>${monthNo}월</b>${partial}</td>${cells(item, previous ? paidOf(previous) : 0, changeHtml(paidOf(item), previous ? paidOf(previous) : 0))}</tr>`;
+  }).join("");
+  return `
+    <div style="display:flex; justify-content:flex-end; margin-bottom:8px;">
+      <select id="coupangSettleYear" class="period-select">${years.map(value => `<option value="${value}"${value === year ? " selected" : ""}>${value}년</option>`).join("")}</select>
+    </div>
+    <div class="table-scroll inset boxed-table" style="overflow-x:auto;">
+    <table class="boxed-head">
+      <thead><tr>
+        <th>월</th><th>실제 매출</th><th>전년 같은 달</th><th>증감</th><th>판매액(쿠폰 전)</th><th>쿠폰</th><th>쿠폰 비율</th><th>수수료</th><th>정산금액</th><th>주문</th><th>객단가</th>
+      </tr></thead>
+      <tbody>
+        ${rows}
+        <tr><td><b>합계</b></td>${cells(total, previousTotal, changeHtml(comparedPaid, previousTotal))}</tr>
+      </tbody>
+    </table>
+    </div>
+    <p style="margin:10px 2px 0; font-size:12px; color:var(--sub); line-height:1.7;">
+      구매확정일 기준입니다. 실제 매출 = 판매액 - 판매자 쿠폰(배송비 제외), 객단가 = 실제 매출 ÷ 주문.<br>
+      정산금액은 배송비 정산을 포함하며 광고비·원가·택배비는 빼기 전입니다. 합계의 증감은 전년 자료가 있는 달끼리 비교합니다.
+    </p>`;
+}
+
+function coupangSettleCardHtml() {
+  return `<div class="content-card summary-card app-card">
+    <h2 style="display:none">구매확정 정산</h2>
+    <div class="summary-cards-stack">
+      <div class="summary-mini-card app-card">
+        <div class="summary-section-title-row app-card-head">
+          <div class="summary-section-title-wrap app-card-title-wrap">
+            <span class="summary-section-title app-card-title">월별 구매확정 정산</span>
+            <span class="summary-section-subtitle app-card-subtitle">쿠폰을 뺀 실제 매출·수수료·정산금액입니다. 다른 탭의 쿠팡 매출은 쿠폰을 빼기 전 금액입니다.</span>
+          </div>
+          <label class="expand-all-btn" title="쿠팡 WING의 매출내역을 구매확정일 기준으로 내려받아 업로드 (MSF_PURCHASE_REVENUE_DETAIL, 여러 개 선택 가능)">
+            매출내역 엑셀 업로드
+            <input class="file-input" id="coupangSettleFile" type="file" accept=".xlsx,.xls" multiple style="display:none;">
+          </label>
+        </div>
+        <div class="summary-divider"></div>
+        <div class="summary-section-body app-card-body" id="coupangSettleBody">${coupangSettleBodyHtml()}</div>
+      </div>
+    </div>
+  </div>`;
 }
 
 // 셀러 인사이트 "상품별" 파일: 옵션 단위, 날짜 컬럼 없음 (기간 스냅샷)
@@ -3117,9 +3330,21 @@ function coupangItemDetailCardHtml() {
 function renderCoupangSalesPanel() {
   document.getElementById("mainPanel").innerHTML =
     coupangSummaryCardHtml()
+    + coupangSettleCardHtml()
     + coupangSalesDetailCardHtml()
     + coupangItemDetailCardHtml();
 
+  document.getElementById("coupangSettleFile").addEventListener("change", e => {
+    const files = [...(e.target.files || [])];
+    if (files.length) importCoupangSettleFiles(files);
+    e.target.value = ""; // 같은 파일을 다시 선택해도 change가 발생하도록 초기화
+  });
+  document.getElementById("coupangSettleBody").addEventListener("change", e => {
+    if (e.target.id !== "coupangSettleYear") return;
+    coupangSettle.year = e.target.value;
+    renderCoupangSettleBody();
+  });
+  if (coupangSettle.months === null) loadCoupangSettle();
   document.getElementById("coupangItemFile").addEventListener("change", e => {
     const file = e.target.files?.[0];
     if (file) importCoupangItemFile(file);

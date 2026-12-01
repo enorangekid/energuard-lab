@@ -12,6 +12,7 @@ const COUPANG_TABLE = "coupang_ad_daily";
 const COUPANG_SALES_TABLE = "coupang_sales_daily";
 const COUPANG_ITEM_TABLE = "coupang_item_snapshot";
 const COUPANG_PRODUCT_MAP_TABLE = "coupang_product_map";
+const COUPANG_SETTLE_TABLE = "coupang_settle_daily";
 const NAVER_PRODUCT_TABLE = "naver_product_daily";
 const NAVER_VISIT_TABLE = "naver_visit_daily";
 const NAVER_SEARCH_TABLE = "naver_search_daily";
@@ -721,6 +722,72 @@ async function coupangSalesSummary(body: JsonMap) {
   return { dateFrom, dateTo, count: items.length, items };
 }
 
+// 쿠팡 윙 매출내역(구매확정) 저장 — 브라우저가 (구매확정일, 결제완료일, 옵션ID)별로 합친 행을 받는다.
+// 파일의 구매확정 기간을 통째로 교체한다(coupang_settle_replace 함수가 삭제·삽입을 한 번에 처리).
+// 저장된 판매액이 새 자료보다 1% 넘게 크면 일부만 담긴 파일일 수 있어, force 없이는 저장하지 않고 되묻는다.
+async function coupangSettleUpload(body: JsonMap) {
+  const rawRows = Array.isArray(body.rows) ? body.rows as JsonMap[] : [];
+  if (!rawRows.length) throw new Error("업로드할 행이 없습니다.");
+  if (rawRows.length > 20000) throw new Error("한 번에 최대 20,000행까지 업로드할 수 있습니다.");
+  const rows = rawRows.map(row => {
+    const confirmDate = normalizeDate(row.confirmDate);
+    const payDate = normalizeDate(row.payDate);
+    const optionId = String(row.optionId || "").trim();
+    if (!confirmDate || !payDate || !optionId) throw new Error("날짜나 옵션 ID가 빠진 행이 있습니다.");
+    return {
+      confirm_date: confirmDate,
+      pay_date: payDate,
+      option_id: optionId,
+      product_name: String(row.productName || ""),
+      option_name: String(row.optionName || ""),
+      orders: toNumber(row.orders),
+      qty: toNumber(row.qty),
+      sales: toNumber(row.sales),
+      coupon: toNumber(row.coupon),
+      coupon_download: toNumber(row.couponDownload),
+      fee: toNumber(row.fee),
+      adjust: toNumber(row.adjust),
+      settle: toNumber(row.settle),
+    };
+  });
+  const dates = rows.map(row => row.confirm_date).sort();
+  const dateFrom = dates[0];
+  const dateTo = dates[dates.length - 1];
+
+  if (!body.force) {
+    const query = new URLSearchParams({ select: "sales", confirm_date: `gte.${dateFrom}`, order: "confirm_date.asc,pay_date.asc,option_id.asc" });
+    query.append("confirm_date", `lte.${dateTo}`);
+    const existing = await supabaseSelectAll(`/rest/v1/${COUPANG_SETTLE_TABLE}?${query.toString()}`);
+    const existingSales = existing.reduce((sum, row) => sum + toNumber(row.sales), 0);
+    const incomingSales = rows.reduce((sum, row) => sum + row.sales, 0);
+    if (existingSales > incomingSales * 1.01) return { needsConfirm: true, dateFrom, dateTo, existingSales, incomingSales };
+  }
+
+  const saved = await supabaseRequest("/rest/v1/rpc/coupang_settle_replace", {
+    method: "POST",
+    body: JSON.stringify({ p_from: dateFrom, p_to: dateTo, p_rows: rows }),
+  });
+  return { saved: toNumber(saved), dateFrom, dateTo };
+}
+
+async function coupangSettleSummary() {
+  const rows = await supabaseSelectAll("/rest/v1/coupang_settle_monthly?select=*&order=month.asc");
+  const items = rows.map(row => ({
+    month: String(row.month || ""),
+    orders: toNumber(row.orders),
+    sales: toNumber(row.sales),
+    coupon: toNumber(row.coupon),
+    couponDownload: toNumber(row.coupon_download),
+    fee: toNumber(row.fee),
+    settle: toNumber(row.settle),
+    shipSales: toNumber(row.ship_sales),
+    shipSettle: toNumber(row.ship_settle),
+    firstDate: normalizeDate(row.first_date),
+    lastDate: normalizeDate(row.last_date),
+  }));
+  return { count: items.length, items };
+}
+
 // 쿠팡 셀러 인사이트 "상품별" 파일 저장 — 날짜 컬럼이 없어 업로드 시 지정한 기간의 스냅샷으로 저장.
 async function coupangItemUpload(body: JsonMap) {
   const periodFrom = normalizeDate(body.periodFrom);
@@ -1314,6 +1381,8 @@ Deno.serve(async (req) => {
     if (action === "coupangItemSummary") return json(await coupangItemSummary(body));
     if (action === "coupangProductMapUpload") return json(await coupangProductMapUpload(body));
     if (action === "coupangProductMapAll") return json(await coupangProductMapAll());
+    if (action === "coupangSettleUpload") return json(await coupangSettleUpload(body));
+    if (action === "coupangSettleSummary") return json(await coupangSettleSummary());
     if (action === "naverProductUpload") return json(await naverProductUpload(body));
     if (action === "naverVisitUpload") return json(await naverVisitUpload(body));
     if (action === "naverSearchUpload") return json(await naverSearchUpload(body));
