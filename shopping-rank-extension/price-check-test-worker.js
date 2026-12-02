@@ -53,6 +53,11 @@ function calcIsoRealPrice(data, t, gradeId) {
   let cost;
   if (t <= 15) cost = data.cost_900_1800_thin1 || 0;
   else if (t <= 25) cost = data.cost_900_1800_thin2 || 0;
+  else if (t <= 40) {
+    // 30T~40T 구간 원가(2026-10-12 단가표에 새 구간, 값은 margins JSON에 저장) — 비어 있으면 50T~180T 원가를 그대로 쓴다(pricing.js ISO_COST_FALLBACK과 동일).
+    const s30 = Number(is1ho ? (data.cost_900_1800_1ho_s30 ?? margins.cost_900_1800_1ho_s30) : (data.cost_900_1800_s30 ?? margins.cost_900_1800_s30)) || 0;
+    cost = s30 || (is1ho ? data.cost_900_1800_1ho_mid : data.cost_900_1800_mid) || 0;
+  }
   else if (t <= 180) cost = (is1ho ? data.cost_900_1800_1ho_mid : data.cost_900_1800_mid) || 0;
   else cost = (is1ho ? data.cost_900_1800_1ho_thick : data.cost_900_1800_thick) || 0;
   if (!cost) return null;
