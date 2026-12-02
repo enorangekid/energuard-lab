@@ -902,7 +902,10 @@ async function fetchCollectionContext(config) {
     fetchJsonPaged(`/rest/v1/shopping_search_snapshots?store_name=eq.${encodedStore}&product_code=neq.&naver_product_id=neq.&select=id,product_code,naver_product_id,collected_date&order=collected_date.desc,id.desc`, { maxRows: 10000 }),
     // naver_product_id(가격비교 ID)는 상품마다 계속 바뀔 수 있어서 naverIdToCode 매핑조차
     // 못 찾는 경우가 있다 — 그럴 땐 상품명으로 마스터/이력과 매칭해서 진짜 코드를 역추적한다.
-    fetchJson(`/rest/v1/product_rankings?select=code,name&code=neq.&name=neq.&limit=5000`).catch(() => []),
+    // alt_codes: 가격비교 카탈로그 카드(판매처 이름·상품코드 없이 카탈로그 번호만 잡힘)를 우리 상품으로
+    // 인식하는 데 쓴다. 컬럼이 없는 환경이면 alt_codes 없이 다시 시도한다.
+    fetchJson(`/rest/v1/product_rankings?select=code,name,alt_codes&code=neq.&name=neq.&limit=5000`)
+      .catch(() => fetchJson(`/rest/v1/product_rankings?select=code,name&code=neq.&name=neq.&limit=5000`).catch(() => [])),
   ]);
   const knownProducts = new Map();
   const keywordProducts = new Map();
@@ -925,10 +928,15 @@ async function fetchCollectionContext(config) {
     if (code && nameKey && !codeByName.has(nameKey)) codeByName.set(nameKey, code);
   });
   // product_rankings(상품 마스터)가 가장 정확한 출처라 이력/추적목록보다 우선한다.
+  const altCodeToCode = new Map(); // 대체 코드(가격비교 카탈로그 번호 등) → 마스터 기준 코드
   productMasters.forEach((row) => {
     const code = String(row.code || "").trim();
     const nameKey = compact(row.name);
     if (code && nameKey) codeByName.set(nameKey, code);
+    (Array.isArray(row.alt_codes) ? row.alt_codes : []).forEach((alt) => {
+      const altCode = String(alt || "").trim();
+      if (code && altCode && altCode !== code) altCodeToCode.set(altCode, code);
+    });
   });
   const naverIdToCode = new Map();
   snapshotIdRows.forEach((row) => {
@@ -942,6 +950,7 @@ async function fetchCollectionContext(config) {
     keywordProducts,
     naverIdToCode,
     codeByName,
+    altCodeToCode,
     trackedItems: trackedItems.map((item) => ({
       ...item,
       product_code: String(item.product_code || "").trim(),
@@ -1854,6 +1863,12 @@ async function fetchKeywordVolume(keyword) {
   }
 }
 
+// 카탈로그 번호(naver_product_id)가 마스터 alt_codes에 등록돼 있으면 그 마스터의 기준 코드, 아니면 "".
+function catalogMasterCode(context, naverProductId) {
+  const id = String(naverProductId || "").trim();
+  return id ? (context.altCodeToCode?.get(id) || "") : "";
+}
+
 async function saveSearchSnapshot(config, keywordMeta, products, runId, context) {
   const collectedDate = todayKst();
   // 순위 데이터 저장(POST/DELETE)과 겹치게 미리 던져둔다 — 나중에 targetPayload 만들 때만 기다리면 된다.
@@ -1874,7 +1889,10 @@ async function saveSearchSnapshot(config, keywordMeta, products, runId, context)
 
   const snapshotByKey = new Map();
   products.forEach((product) => {
-    const isTargetStore = matchesStore(
+    // 가격비교 카탈로그 카드(우리 상품 하나만 묶인 경우 등)는 판매처 이름·상품코드 없이 카탈로그 번호만
+    // 잡혀서 위 판정에 안 걸린다. 마스터(product_rankings)의 alt_codes에 그 번호가 등록돼 있으면 우리 상품이다.
+    const isCatalogOfMine = !product.productCode && !!catalogMasterCode(context, product.naverProductId);
+    const isTargetStore = isCatalogOfMine || matchesStore(
       product, config.storeName, knownChannelNos, knownProviderIds, knownProductCodes
     );
     const row = {
@@ -1957,7 +1975,10 @@ async function saveSearchSnapshot(config, keywordMeta, products, runId, context)
     .filter((product) => !product.is_ad && product.is_target_store)
     .map((product) => ({
       ...product,
+      // 상품코드 없이 카탈로그 번호만 있고 마스터 alt_codes에 등록된 카드 → 기준 코드로 합치고 가격비교 표시
+      isCatalog: !product.product_code && !!catalogMasterCode(context, product.naver_product_id),
       resolvedCode: product.product_code
+        || catalogMasterCode(context, product.naver_product_id)
         || context.naverIdToCode?.get(product.naver_product_id)
         || context.codeByName?.get(compact(product.product_name))
         || product.naver_product_id
@@ -2011,6 +2032,7 @@ async function saveSearchSnapshot(config, keywordMeta, products, runId, context)
         product_price: product.product_price,
         collected_date: collectedDate,
         source: "curated",
+        is_catalog: !!product.isCatalog, // 가격비교 카탈로그 카드로 잡힌 순위
         ...volumeFields,
   }));
   previousKeywordProducts.forEach((previous, code) => {
@@ -2038,6 +2060,7 @@ async function saveSearchSnapshot(config, keywordMeta, products, runId, context)
         product_price: Number(previous.product_price) || 0,
         collected_date: collectedDate,
         source: "curated",
+        is_catalog: false,
         ...volumeFields,
     });
   });
@@ -2048,7 +2071,7 @@ async function saveSearchSnapshot(config, keywordMeta, products, runId, context)
       rank: null, max_rank: config.pageCount * 40, checked_at: now,
       product_code: "", product_name: "", product_image: "", product_link: "",
       product_price: 0, collected_date: collectedDate,
-      source: "curated",
+      source: "curated", is_catalog: false,
       ...volumeFields,
     });
   }
@@ -2060,7 +2083,8 @@ async function saveSearchSnapshot(config, keywordMeta, products, runId, context)
   // 관리하는 테이블이라 수집만으로 자동 등록되면 안 됨).
   const freshNameByCode = new Map();
   targetPayload.forEach((row) => {
-    if (row.product_code && row.product_name) freshNameByCode.set(row.product_code, row.product_name);
+    // 가격비교 카드의 이름은 네이버가 줄여 붙인 카탈로그 이름이라 마스터 이름을 덮어쓰면 안 된다.
+    if (row.product_code && row.product_name && !row.is_catalog) freshNameByCode.set(row.product_code, row.product_name);
   });
   for (const [code, name] of freshNameByCode) {
     const syncRes = await fetch(

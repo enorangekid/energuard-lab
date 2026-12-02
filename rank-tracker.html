@@ -349,6 +349,16 @@
   .keyword-name { flex: 1; min-width: 0; color: var(--ink); font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-decoration: none; }
   .keyword-name:hover { color: var(--accent-dark); text-decoration: underline; text-underline-offset: 3px; }
   .keyword-main { font-size: 11.5px; color: var(--sub); min-width: 96px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .catalog-badge {
+    margin-left: 4px;
+    padding: 2px 6px;
+    border-radius: 10px;
+    background: #eef2ff;
+    color: #4f46e5;
+    font-size: 10.5px;
+    font-weight: 800;
+    white-space: nowrap;
+  }
   .keyword-type {
     min-width: 38px;
     text-align: center;
@@ -1098,6 +1108,8 @@ async function fetchHistory(store) {
   const order = `&order=collected_date.desc,checked_at.desc,id.desc`;
   const headers = { "apikey": SUPABASE_ANON_KEY, "Authorization": "Bearer " + SUPABASE_ANON_KEY };
   const selects = [
+    // is_catalog: 가격비교 카탈로그 카드로 잡힌 순위(컬럼이 없으면 400 → 아래 select로 폴백)
+    `&select=id,keyword,main_keyword,is_sub,source,rank,max_rank,product_code,product_name,product_image,product_link,product_price,search_volume_pc,search_volume_mobile,search_volume_total,collected_date,checked_at,is_catalog`,
     `&select=id,keyword,main_keyword,is_sub,source,rank,max_rank,product_code,product_name,product_image,product_link,product_price,search_volume_pc,search_volume_mobile,search_volume_total,collected_date,checked_at`,
     `&select=id,keyword,main_keyword,is_sub,source,rank,max_rank,product_code,product_name,product_image,product_link,product_price,collected_date,checked_at`,
     `&select=id,keyword,main_keyword,is_sub,source,rank,max_rank,product_code,product_name,product_image,collected_date,checked_at`,
@@ -1172,6 +1184,13 @@ function rankBadgeHtml(rank) {
   const cls = rank <= 40 ? "p1" : rank <= 120 ? "p23" : "";
   const page = rankPage(rank);
   return `<span class="rank-badge ${cls}">${rank}위<small>${page}페이지</small></span>`;
+}
+
+// 가격비교 카탈로그 카드로 잡힌 순위(상품 하나만 묶인 경우 등)는 일반 노출 순위와 구분해서 표시한다.
+function catalogBadgeHtml(keywordRow) {
+  return keywordRow?.is_catalog
+    ? `<span class="catalog-badge" title="가격비교 카탈로그로 묶여 노출된 순위입니다">가격비교</span>`
+    : "";
 }
 
 function productUrl(product) {
@@ -2155,7 +2174,7 @@ function renderProductCard(product, categoryName) {
         <span class="keyword-type${typeClass}">${typeLabel}</span>
         <a class="keyword-name" href="${esc(keywordUrl(k.keyword))}" title="${esc(k.keyword)}" onclick="event.stopPropagation()">${esc(k.keyword)}</a>
         <span class="keyword-main" title="${esc(k.main_keyword)}">${esc(mainLabel)}</span>
-        ${rankBadgeHtml(k.rank)}
+        ${rankBadgeHtml(k.rank)}${catalogBadgeHtml(k)}
         ${deltaHtml(k.delta)}
         ${volumeHtml(k.search_volume_total)}
       </div>
@@ -2174,7 +2193,7 @@ function renderProductCard(product, categoryName) {
         <div class="product-sub"><span class="product-code-inline">${esc(product.code)}</span>${priceHtml}</div>
       </div>
       <span class="main-keyword-cell"><span>${esc(mainKeyword?.keyword || "-")}</span></span>
-      ${rankBadgeHtml(mainKeyword ? mainKeyword.rank : undefined)}
+      ${rankBadgeHtml(mainKeyword ? mainKeyword.rank : undefined)}${catalogBadgeHtml(mainKeyword)}
       ${deltaHtml(mainKeyword?.delta ?? null)}
       <span class="product-count">보조 ${subCount}개</span>
       <span class="product-actions">
