@@ -13,6 +13,7 @@ const COUPANG_SALES_TABLE = "coupang_sales_daily";
 const COUPANG_ITEM_TABLE = "coupang_item_snapshot";
 const COUPANG_PRODUCT_MAP_TABLE = "coupang_product_map";
 const COUPANG_SETTLE_TABLE = "coupang_settle_daily";
+const NAVER_SETTLE_TABLE = "naver_settle_fee_daily";
 const NAVER_PRODUCT_TABLE = "naver_product_daily";
 const NAVER_VISIT_TABLE = "naver_visit_daily";
 const NAVER_SEARCH_TABLE = "naver_search_daily";
@@ -828,6 +829,109 @@ async function coupangSettlePeriods(body: JsonMap) {
   return { periods: Object.fromEntries(results) };
 }
 
+// 네이버 정산 수수료 상세(PaySettleCommissionDetail) 저장 — 브라우저가 (정산기준일, 상품명, 구분, 수수료 구분,
+// 결제수단, 상세, 정산상태)별로 합친 행을 받는다. 파일의 정산기준일 기간을 통째로 교체한다
+// (naver_settle_replace 함수가 삭제·삽입을 한 번에 처리). 저장된 판매액이 새 자료보다 1% 넘게 크면
+// 일부만 담긴 파일일 수 있어, force 없이는 저장하지 않고 되묻는다.
+async function naverSettleUpload(body: JsonMap) {
+  const rawRows = Array.isArray(body.rows) ? body.rows as JsonMap[] : [];
+  if (!rawRows.length) throw new Error("업로드할 행이 없습니다.");
+  if (rawRows.length > 30000) throw new Error("한 번에 최대 30,000행까지 업로드할 수 있습니다.");
+  const rows = rawRows.map(row => {
+    const baseDate = normalizeDate(row.baseDate);
+    const kind = String(row.kind || "").trim();
+    const feeType = String(row.feeType || "").trim();
+    if (!baseDate || !kind || !feeType) throw new Error("날짜·구분·수수료 구분이 빠진 행이 있습니다.");
+    return {
+      base_date: baseDate,
+      product_name: String(row.productName || ""),
+      kind,
+      fee_type: feeType,
+      pay_method: String(row.payMethod || ""),
+      detail: String(row.detail || ""),
+      settle_status: String(row.status || ""),
+      n: Math.round(toNumber(row.n)),
+      base_amount: toNumber(row.base),
+      fee_amount: toNumber(row.fee),
+    };
+  });
+  const dates = rows.map(row => row.base_date).sort();
+  const dateFrom = dates[0];
+  const dateTo = dates[dates.length - 1];
+  const isSale = (row: { kind: string; fee_type: string }) => row.kind === "상품주문" && row.fee_type === "판매 수수료";
+
+  if (!body.force) {
+    const query = new URLSearchParams({
+      select: "base_amount",
+      kind: "eq.상품주문",
+      fee_type: "eq.판매 수수료",
+      base_date: `gte.${dateFrom}`,
+      order: "base_date.asc,product_name.asc,detail.asc,settle_status.asc",
+    });
+    query.append("base_date", `lte.${dateTo}`);
+    const existing = await supabaseSelectAll(`/rest/v1/${NAVER_SETTLE_TABLE}?${query.toString()}`);
+    const existingSales = existing.reduce((sum, row) => sum + toNumber(row.base_amount), 0);
+    const incomingSales = rows.filter(isSale).reduce((sum, row) => sum + row.base_amount, 0);
+    if (existingSales > incomingSales * 1.01) return { needsConfirm: true, dateFrom, dateTo, existingSales, incomingSales };
+  }
+
+  const saved = await supabaseRequest("/rest/v1/rpc/naver_settle_replace", {
+    method: "POST",
+    body: JSON.stringify({ p_from: dateFrom, p_to: dateTo, p_rows: rows }),
+  });
+  return { saved: toNumber(saved), dateFrom, dateTo };
+}
+
+async function naverSettleSummary() {
+  const rows = await supabaseSelectAll("/rest/v1/naver_settle_monthly?select=*&order=month.asc");
+  const items = rows.map(row => ({
+    month: String(row.month || ""),
+    orders: toNumber(row.orders),
+    sales: toNumber(row.sales),
+    feeTotal: toNumber(row.fee_total),
+    payFee: toNumber(row.pay_fee),
+    sellFee: toNumber(row.sell_fee),
+    mktSales: toNumber(row.mkt_sales),
+    mktFee: toNumber(row.mkt_fee),
+    solutionFee: toNumber(row.solution_fee),
+    connectSales: toNumber(row.connect_sales),
+    connectFee: toNumber(row.connect_fee),
+    shipSales: toNumber(row.ship_sales),
+    shipFee: toNumber(row.ship_fee),
+    cancelOrders: toNumber(row.cancel_orders),
+    cancelSales: toNumber(row.cancel_sales),
+    firstDate: normalizeDate(row.first_date),
+    lastDate: normalizeDate(row.last_date),
+  }));
+  return { count: items.length, items };
+}
+
+// 한 달의 결제수단·정산상태·상품별·솔루션별 합계.
+async function naverSettleMonth(body: JsonMap) {
+  const month = String(body.month || "").trim();
+  if (!/^\d{4}-\d{2}$/.test(month)) throw new Error("월(YYYY-MM)이 필요합니다.");
+  const data = await supabaseRequest("/rest/v1/rpc/naver_settle_month", {
+    method: "POST",
+    body: JSON.stringify({ p_month: month }),
+  }) as JsonMap;
+  return {
+    month,
+    payMethods: toArray(data.pay_methods).map(row => ({ method: String(row.pay_method || ""), base: toNumber(row.base), fee: toNumber(row.fee) })),
+    statuses: toArray(data.statuses).map(row => ({ status: String(row.settle_status || ""), n: toNumber(row.n), base: toNumber(row.base) })),
+    products: toArray(data.products).map(row => ({
+      name: String(row.product_name || ""),
+      orders: toNumber(row.orders),
+      sales: toNumber(row.sales),
+      fee: toNumber(row.fee),
+      mktSales: toNumber(row.mkt_sales),
+      connectOrders: toNumber(row.connect_orders),
+      connectSales: toNumber(row.connect_sales),
+      connectFee: toNumber(row.connect_fee),
+    })),
+    solutions: toArray(data.solutions).map(row => ({ detail: String(row.detail || ""), n: toNumber(row.n), base: toNumber(row.base), fee: toNumber(row.fee) })),
+  };
+}
+
 // 쿠팡 셀러 인사이트 "상품별" 파일 저장 — 날짜 컬럼이 없어 업로드 시 지정한 기간의 스냅샷으로 저장.
 async function coupangItemUpload(body: JsonMap) {
   const periodFrom = normalizeDate(body.periodFrom);
@@ -1424,6 +1528,9 @@ Deno.serve(async (req) => {
     if (action === "coupangSettleUpload") return json(await coupangSettleUpload(body));
     if (action === "coupangSettleSummary") return json(await coupangSettleSummary());
     if (action === "coupangSettlePeriods") return json(await coupangSettlePeriods(body));
+    if (action === "naverSettleUpload") return json(await naverSettleUpload(body));
+    if (action === "naverSettleSummary") return json(await naverSettleSummary());
+    if (action === "naverSettleMonth") return json(await naverSettleMonth(body));
     if (action === "naverProductUpload") return json(await naverProductUpload(body));
     if (action === "naverVisitUpload") return json(await naverVisitUpload(body));
     if (action === "naverSearchUpload") return json(await naverSearchUpload(body));

@@ -1460,6 +1460,257 @@ function coupangSettleCardHtml() {
   </div>`;
 }
 
+// ── 네이버 정산 수수료 상세(PaySettleCommissionDetail) ──────────────────────────────────────────
+// 매출 금액은 판매분석(실제 결제액)이 맞고, 이 파일은 수수료·유입(마케팅/쇼핑커넥트)·결제수단 구조를 본다.
+// 주문번호·구매자명은 서버로 보내지 않고 (정산기준일, 상품명, 구분, 수수료 구분, 결제수단, 상세, 정산상태)별 합계만 보낸다.
+// 빠른정산 → 회수 → 일반정산은 같은 주문이 정산 방식만 바뀐 것이라 건수·금액이 상쇄된다(부호 합).
+// 빠른정산 뒤 회수만 있고 일반정산이 없는 주문의 회수 행은 '회수(취소·반품)'으로 따로 표시한다.
+const NAVER_SETTLE_HEADERS = ["상품주문번호", "구분", "상품명", "정산기준일", "정산상태", "수수료 기준금액", "수수료 구분", "결제수단", "매출연동수수료 상세", "수수료금액"];
+
+function parseNaverSettleRows(rawRows) {
+  if (!rawRows.length || !NAVER_SETTLE_HEADERS.every(header => header in rawRows[0])) {
+    return { error: "수수료 상세 내역 형식을 인식하지 못했습니다. 스마트스토어센터에서 받은 PaySettleCommissionDetail 엑셀인지 확인해 주세요." };
+  }
+  const sign = value => (value > 0 ? 1 : value < 0 ? -1 : 0);
+  const orders = new Map(); // 상품주문번호 → { net, recalled } (판매 수수료 줄 기준)
+  rawRows.forEach(row => {
+    if (norm(row["구분"]) !== "상품주문" || norm(row["수수료 구분"]) !== "판매 수수료") return;
+    const id = String(row["상품주문번호"] ?? "").trim();
+    const order = orders.get(id) || { net: 0, recalled: false };
+    order.net += sign(toNumber(row["수수료 기준금액"]));
+    if (/회수/.test(norm(row["정산상태"]))) order.recalled = true;
+    orders.set(id, order);
+  });
+  const cancelled = new Set([...orders].filter(([, order]) => order.recalled && order.net <= 0).map(([id]) => id));
+
+  const groups = new Map();
+  let lines = 0;
+  for (let index = 0; index < rawRows.length; index++) {
+    const row = rawRows[index];
+    const kind = norm(row["구분"]);
+    const feeType = norm(row["수수료 구분"]);
+    const baseText = String(row["수수료 기준금액"] ?? "").trim();
+    if (!kind && !feeType && !baseText) continue; // 빈 줄
+    const baseDate = toDate(row["정산기준일"]);
+    if (!kind || !feeType || !baseDate) return { error: `${index + 2}번째 줄의 구분·수수료 구분·정산기준일을 읽지 못했습니다.` };
+    const id = String(row["상품주문번호"] ?? "").trim();
+    let status = norm(row["정산상태"]);
+    if (kind === "상품주문" && /회수/.test(status) && cancelled.has(id)) status = "회수(취소·반품)";
+    const productName = kind === "배송비" ? "배송비" : norm(row["상품명"]).replace(/^"(.*)"$/, "$1");
+    const payMethod = norm(row["결제수단"]);
+    const detail = norm(row["매출연동수수료 상세"]);
+    const base = toNumber(row["수수료 기준금액"]);
+    const fee = -toNumber(row["수수료금액"]);
+    const key = [baseDate, productName, kind, feeType, payMethod, detail, status].join("|");
+    let group = groups.get(key);
+    if (!group) {
+      group = { baseDate, productName, kind, feeType, payMethod, detail, status, n: 0, base: 0, fee: 0 };
+      groups.set(key, group);
+    }
+    group.n += sign(base);
+    group.base += base;
+    group.fee += fee;
+    lines++;
+  }
+  if (!lines) return { error: "수수료 줄이 없습니다." };
+  const rows = [...groups.values()];
+  const dates = rows.map(row => row.baseDate).sort();
+  return { rows, lines, cancelledOrders: cancelled.size, dateFrom: dates[0], dateTo: dates[dates.length - 1] };
+}
+
+let naverSettle = { months: null, loading: false, error: "", month: "", detail: null, detailMonth: "", detailLoading: false, detailError: "" };
+
+async function importNaverSettleFiles(files) {
+  const status = document.getElementById("adStatus");
+  const saved = [];
+  try {
+    for (const file of files) {
+      status.className = "status";
+      status.textContent = `${file.name} 저장 중... (${saved.length + 1}/${files.length})`;
+      const parsed = parseNaverSettleRows(await readWorkbookRows(file));
+      if (parsed.error) throw new Error(`${file.name}: ${parsed.error}`);
+      const payload = { action: "naverSettleUpload", rows: parsed.rows };
+      let result = await callAdFn(payload);
+      if (result.needsConfirm) {
+        if (!confirm(`${file.name}\n\n${result.dateFrom} ~ ${result.dateTo}에 저장된 판매액(${money(result.existingSales)})이 새 파일(${money(result.incomingSales)})보다 큽니다.\n파일에 일부 기간만 들어 있지 않은지 확인해 주세요. 새 파일로 바꿀까요?`)) continue;
+        result = await callAdFn({ ...payload, force: true });
+      }
+      saved.push(`${result.dateFrom}~${result.dateTo}`);
+    }
+    status.className = "status ok";
+    status.textContent = saved.length
+      ? `네이버 수수료 상세 ${num(saved.length)}개 파일 저장 완료 (${saved.join(", ")})`
+      : "저장한 수수료 상세 파일이 없습니다.";
+  } catch (e) {
+    status.className = "status error";
+    status.textContent = "수수료 상세 업로드 실패: " + String(e.message || e) + (saved.length ? ` · 앞의 ${num(saved.length)}개 파일은 저장됐습니다.` : "");
+  }
+  naverSettle.detail = null;
+  naverSettle.detailMonth = "";
+  loadNaverSettle();
+}
+
+async function loadNaverSettle() {
+  if (naverSettle.loading) return;
+  naverSettle.loading = true;
+  naverSettle.error = "";
+  try {
+    const data = await callAdFn({ action: "naverSettleSummary" });
+    naverSettle.months = data.items || [];
+  } catch (e) {
+    naverSettle.months = [];
+    naverSettle.error = String(e.message || e);
+  }
+  naverSettle.loading = false;
+  const months = naverSettle.months.map(item => item.month);
+  if (!months.includes(naverSettle.month)) naverSettle.month = months[months.length - 1] || "";
+  renderNaverSettleBody();
+  loadNaverSettleMonth();
+}
+
+async function loadNaverSettleMonth() {
+  const month = naverSettle.month;
+  if (!month || naverSettle.detailMonth === month || naverSettle.detailLoading) return;
+  naverSettle.detailLoading = true;
+  naverSettle.detailError = "";
+  renderNaverSettleBody();
+  try {
+    naverSettle.detail = await callAdFn({ action: "naverSettleMonth", month });
+    naverSettle.detailMonth = month;
+  } catch (e) {
+    naverSettle.detail = null;
+    naverSettle.detailError = String(e.message || e);
+    naverSettle.detailMonth = month; // 같은 달을 계속 다시 요청하지 않는다
+  }
+  naverSettle.detailLoading = false;
+  renderNaverSettleBody();
+  if (naverSettle.month !== month) loadNaverSettleMonth(); // 기다리는 사이 다른 달로 바뀌었으면 다시 읽는다
+}
+
+function renderNaverSettleBody() {
+  const body = document.getElementById("naverSettleBody");
+  if (body) body.innerHTML = naverSettleBodyHtml();
+}
+
+function naverSettleBodyHtml() {
+  if (naverSettle.months === null) return `<div class="empty">불러오는 중...</div>`;
+  if (naverSettle.error) return `<div class="empty">수수료 상세 자료를 불러오지 못했습니다: ${esc(naverSettle.error)}</div>`;
+  if (!naverSettle.months.length) return `<div class="empty">저장된 수수료 상세 자료가 없습니다. 스마트스토어센터에서 받은 수수료 상세 내역(PaySettleCommissionDetail) 엑셀을 업로드해 주세요.</div>`;
+  const pct = (part, whole) => formatPercentValue(whole ? part / whole * 100 : 0);
+  const monthLabel = item => {
+    const [year, month] = item.month.split("-").map(Number);
+    const monthDays = new Date(Date.UTC(year, month, 0)).getUTCDate();
+    const firstDay = Number(item.firstDate.slice(8, 10));
+    const lastDay = Number(item.lastDate.slice(8, 10));
+    const partial = firstDay > 3 || lastDay < monthDays - 3 ? ` <small>(${firstDay}~${lastDay}일)</small>` : "";
+    return `<b>${year}년 ${month}월</b>${partial}`;
+  };
+  const rows = [...naverSettle.months].reverse().map(item => `<tr>
+      <td>${monthLabel(item)}</td>
+      <td class="num"><b>${money(item.sales)}</b></td>
+      <td class="num">${num(item.orders)}</td>
+      <td class="num">${money(item.feeTotal)}</td>
+      <td class="num"><b>${pct(item.feeTotal, item.sales)}</b></td>
+      <td class="num">${money(item.payFee)}</td>
+      <td class="num">${money(item.sellFee)}</td>
+      <td class="num">${money(item.solutionFee)}</td>
+      <td class="num">${pct(item.mktSales, item.sales)}</td>
+      <td class="num">${pct(item.connectSales, item.sales)}</td>
+      <td class="num">${num(item.cancelOrders)}건 · ${money(item.cancelSales)}</td>
+    </tr>`).join("");
+  const monthOptions = [...naverSettle.months].reverse().map(item =>
+    `<option value="${item.month}"${item.month === naverSettle.month ? " selected" : ""}>${item.month}</option>`).join("");
+  return `
+    <div class="table-scroll inset boxed-table" style="overflow-x:auto;">
+    <table class="boxed-head">
+      <thead><tr>
+        <th>정산기준월</th><th>판매액</th><th>주문</th><th>수수료 합계</th><th>수수료율</th><th>결제수수료</th><th>판매수수료</th><th>솔루션 사용료</th><th>마케팅 유입 비중</th><th>쇼핑커넥트 비중</th><th>취소·반품</th>
+      </tr></thead>
+      <tbody>${rows}</tbody>
+    </table>
+    </div>
+    <p style="margin:10px 2px 0; font-size:12px; color:var(--sub); line-height:1.7;">
+      정산기준일 기준입니다(구매확정일·주문일과 다를 수 있음). 판매액은 상품 주문의 수수료 기준금액, 수수료율 = 수수료 합계(배송비 수수료 포함) ÷ 판매액입니다.<br>
+      마케팅 유입 = 판매자 마케팅 수수료가 적용된 주문(쇼핑검색광고·가격비교 유입·마케팅 링크·쇼핑 커넥트), 쇼핑커넥트 비중은 그중 쇼핑 커넥트 사용료가 붙은 주문입니다.
+    </p>
+    <div style="display:flex; align-items:center; gap:8px; margin:16px 0 8px;">
+      <b style="font-size:13px;">월별 상세</b>
+      <select id="naverSettleMonthSelect" class="period-select">${monthOptions}</select>
+    </div>
+    ${naverSettleDetailHtml()}`;
+}
+
+// 마케팅 유입 주문에도 일반 판매수수료율을 적용했다면 더 냈을 금액 — 일반 주문의 판매수수료율은 그 달 실제 값으로 계산한다.
+function naverSettleMarketingSaving(summary) {
+  const normalSales = summary.sales - summary.mktSales;
+  const normalRate = normalSales > 0 ? (summary.sellFee - summary.mktFee) / normalSales : 0;
+  return Math.max(0, summary.mktSales * normalRate - summary.mktFee);
+}
+
+function naverSettleDetailHtml() {
+  if (naverSettle.detailLoading) return `<div class="empty">불러오는 중...</div>`;
+  if (naverSettle.detailError) return `<div class="empty">상세 자료를 불러오지 못했습니다: ${esc(naverSettle.detailError)}</div>`;
+  const detail = naverSettle.detail;
+  if (!detail || detail.month !== naverSettle.month) return "";
+  const summary = naverSettle.months.find(item => item.month === detail.month);
+  const pct = (part, whole) => formatPercentValue(whole ? part / whole * 100 : 0);
+  const table = (heads, body) => `<div class="table-scroll inset boxed-table" style="overflow-x:auto; margin-bottom:12px;"><table class="boxed-head"><thead><tr>${heads.map(head => `<th>${head}</th>`).join("")}</tr></thead><tbody>${body}</tbody></table></div>`;
+  const payTotal = detail.payMethods.reduce((sum, item) => sum + item.base, 0);
+  const payRows = detail.payMethods.map(item => `<tr><td>${esc(item.method || "-")}</td><td class="num">${money(item.base)}</td><td class="num">${pct(item.base, payTotal)}</td><td class="num">${money(item.fee)}</td></tr>`).join("");
+  const statusRows = detail.statuses.map(item => `<tr><td>${esc(item.status || "-")}</td><td class="num">${num(item.n)}</td><td class="num">${money(item.base)}</td></tr>`).join("");
+  const solutionRows = detail.solutions.map(item => `<tr><td>${esc(item.detail || "-")}</td><td class="num">${num(item.n)}</td><td class="num">${money(item.base)}</td><td class="num">${money(item.fee)}</td><td class="num">${pct(item.fee, item.base)}</td></tr>`).join("");
+  const productRows = detail.products.filter(item => item.sales || item.orders).map(item => `<tr>
+      <td style="min-width:260px;">${esc(item.name)}</td>
+      <td class="num">${num(item.orders)}</td>
+      <td class="num"><b>${money(item.sales)}</b></td>
+      <td class="num">${pct(item.fee, item.sales)}</td>
+      <td class="num">${pct(item.mktSales, item.sales)}</td>
+      <td class="num">${item.connectOrders ? `${num(item.connectOrders)}건 · ${money(item.connectSales)}` : "-"}</td>
+      <td class="num">${item.connectSales ? pct(item.connectFee, item.connectSales) : "-"}</td>
+    </tr>`).join("");
+  return `
+    ${summary ? `<p style="margin:0 2px 10px; font-size:12px; color:var(--sub); line-height:1.7;">
+      마케팅 수수료로 줄어든 판매수수료: 약 ${money(naverSettleMarketingSaving(summary))} (마케팅 유입 판매액에 일반 판매수수료율을 적용했을 때와의 차이) ·
+      배송비 기준금액 ${money(summary.shipSales)} (결제수수료 ${money(summary.shipFee)})
+    </p>` : ""}
+    <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(300px, 1fr)); gap:12px;">
+      <div>
+        <div style="font-size:12px; font-weight:700; margin-bottom:6px;">결제수단 구성</div>
+        ${table(["결제수단", "금액", "비중", "결제수수료"], payRows)}
+      </div>
+      <div>
+        <div style="font-size:12px; font-weight:700; margin-bottom:6px;">정산 상태 (상품 주문)</div>
+        ${table(["상태", "건수(부호 합)", "금액"], statusRows)}
+        <div style="font-size:12px; font-weight:700; margin:6px 0;">솔루션 사용료</div>
+        ${solutionRows ? table(["솔루션", "건수", "기준금액", "사용료", "사용료율"], solutionRows) : `<div class="empty">이 달에 솔루션 사용료가 없습니다.</div>`}
+      </div>
+    </div>
+    <div style="font-size:12px; font-weight:700; margin:6px 0;">상품별 수수료 (상품 주문 기준, 판매액 큰 순)</div>
+    ${table(["상품명", "주문", "판매액", "수수료율", "마케팅 유입", "쇼핑커넥트", "사용료율"], productRows)}`;
+}
+
+function naverSettleCardHtml() {
+  return `<div class="content-card summary-card app-card">
+    <h2 style="display:none">수수료·정산</h2>
+    <div class="summary-cards-stack">
+      <div class="summary-mini-card app-card">
+        <div class="summary-section-title-row app-card-head">
+          <div class="summary-section-title-wrap app-card-title-wrap">
+            <span class="summary-section-title app-card-title">수수료·정산</span>
+            <span class="summary-section-subtitle app-card-subtitle">정산 수수료 내역으로 보는 수수료율·마케팅 유입·쇼핑커넥트·결제수단 구조입니다. 매출 금액은 위 판매분석 기준입니다.</span>
+          </div>
+          <label class="expand-all-btn" title="스마트스토어센터 정산관리에서 수수료 상세 내역(PaySettleCommissionDetail)을 엑셀로 내려받아 업로드 (여러 개 선택 가능)">
+            수수료 상세 엑셀 업로드
+            <input class="file-input" id="naverSettleFile" type="file" accept=".xlsx,.xls" multiple style="display:none;">
+          </label>
+        </div>
+        <div class="summary-divider"></div>
+        <div class="summary-section-body app-card-body" id="naverSettleBody">${naverSettleBodyHtml()}</div>
+      </div>
+    </div>
+  </div>`;
+}
+
 // 셀러 인사이트 "상품별" 파일: 옵션 단위, 날짜 컬럼 없음 (기간 스냅샷)
 function parseCoupangItemRows(rawRows) {
   return rawRows.map(row => {
@@ -4329,6 +4580,7 @@ function renderNaverSalesPanel() {
   document.getElementById("mainPanel").innerHTML =
     naverSummaryCardHtml()
     + naverSalesDetailCardHtml()
+    + naverSettleCardHtml()
     + naverVisitDetailCardHtml()
     + naverSearchDetailCardHtml()
     + naverCustomerDetailCardHtml();
@@ -4357,6 +4609,19 @@ function renderNaverSalesPanel() {
     if (file) importNaverProductFile(file);
     e.target.value = "";
   });
+  document.getElementById("naverSettleFile")?.addEventListener("change", e => {
+    const files = [...(e.target.files || [])];
+    if (files.length) importNaverSettleFiles(files);
+    e.target.value = "";
+  });
+  document.getElementById("naverSettleBody")?.addEventListener("change", e => {
+    if (e.target.id !== "naverSettleMonthSelect") return;
+    naverSettle.month = e.target.value;
+    naverSettle.detail = null;
+    naverSettle.detailMonth = "";
+    loadNaverSettleMonth();
+  });
+  if (naverSettle.months === null) loadNaverSettle();
   document.getElementById("naverVisitFile")?.addEventListener("change", e => {
     const file = e.target.files?.[0];
     if (file) importNaverVisitFile(file);
