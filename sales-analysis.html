@@ -551,6 +551,12 @@
   /* 일별/상품별 데이터 테이블 — 칼럼(헤더+본문) 전부 가운데 정렬, 헤더 클릭 전엔 화살표 없음 */
   .table-scroll.boxed-table th, .table-scroll.boxed-table td { text-align: center; }
   .table-scroll.boxed-table th.sortable .arrow { margin-left: 3px; font-size: 10px; color: var(--accent-dark); }
+  /* 수수료·정산 표 — 열이 많아도 가로 스크롤 없이 카드 폭에 맞춘다(작은 화면 규칙의 min-width·overflow도 덮어쓴다) */
+  .table-scroll.settle-fit { overflow: visible !important; }
+  .settle-fit table { min-width: 0 !important; table-layout: auto; }
+  .settle-fit th, .settle-fit td { padding: 8px 5px !important; font-size: 12px !important; }
+  .settle-fit th { white-space: normal; line-height: 1.3; }
+  .settle-fit td { word-break: keep-all; }
   .empty { padding: 42px 22px; color: var(--sub); text-align: center; font-size: 13px; }
 
   /* 쿠팡 요약 리포트(타일 6개) — 넓으면 한 줄, 중간 폭은 3칸씩 두 줄, 좁으면 아래 공통 규칙(2칸) */
@@ -1621,7 +1627,7 @@ function naverSettleBodyHtml() {
   const monthOptions = [...naverSettle.months].reverse().map(item =>
     `<option value="${item.month}"${item.month === naverSettle.month ? " selected" : ""}>${item.month}</option>`).join("");
   return `
-    <div class="table-scroll inset boxed-table" style="overflow-x:auto;">
+    <div class="table-scroll inset boxed-table settle-fit">
     <table class="boxed-head">
       <thead><tr>
         <th>정산기준월</th><th>판매액</th><th>주문</th><th>수수료 합계</th><th>수수료율</th><th>결제수수료</th><th>판매수수료</th><th>솔루션 사용료</th><th>마케팅 유입 비중</th><th>쇼핑커넥트 비중</th><th>취소·반품</th>
@@ -1654,13 +1660,13 @@ function naverSettleDetailHtml() {
   if (!detail || detail.month !== naverSettle.month) return "";
   const summary = naverSettle.months.find(item => item.month === detail.month);
   const pct = (part, whole) => formatPercentValue(whole ? part / whole * 100 : 0);
-  const table = (heads, body) => `<div class="table-scroll inset boxed-table" style="overflow-x:auto; margin-bottom:12px;"><table class="boxed-head"><thead><tr>${heads.map(head => `<th>${head}</th>`).join("")}</tr></thead><tbody>${body}</tbody></table></div>`;
+  const table = (heads, body) => `<div class="table-scroll inset boxed-table settle-fit" style="margin-bottom:12px;"><table class="boxed-head"><thead><tr>${heads.map(head => `<th>${head}</th>`).join("")}</tr></thead><tbody>${body}</tbody></table></div>`;
   const payTotal = detail.payMethods.reduce((sum, item) => sum + item.base, 0);
   const payRows = detail.payMethods.map(item => `<tr><td>${esc(item.method || "-")}</td><td class="num">${money(item.base)}</td><td class="num">${pct(item.base, payTotal)}</td><td class="num">${money(item.fee)}</td></tr>`).join("");
   const statusRows = detail.statuses.map(item => `<tr><td>${esc(item.status || "-")}</td><td class="num">${num(item.n)}</td><td class="num">${money(item.base)}</td></tr>`).join("");
   const solutionRows = detail.solutions.map(item => `<tr><td>${esc(item.detail || "-")}</td><td class="num">${num(item.n)}</td><td class="num">${money(item.base)}</td><td class="num">${money(item.fee)}</td><td class="num">${pct(item.fee, item.base)}</td></tr>`).join("");
   const productRows = detail.products.filter(item => item.sales || item.orders).map(item => `<tr>
-      <td style="min-width:260px;">${esc(item.name)}</td>
+      <td style="text-align:left !important;">${esc(item.name)}</td>
       <td class="num">${num(item.orders)}</td>
       <td class="num"><b>${money(item.sales)}</b></td>
       <td class="num">${pct(item.fee, item.sales)}</td>
