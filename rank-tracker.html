@@ -349,6 +349,9 @@
   .keyword-name { flex: 1; min-width: 0; color: var(--ink); font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-decoration: none; }
   .keyword-name:hover { color: var(--accent-dark); text-decoration: underline; text-underline-offset: 3px; }
   .keyword-main { font-size: 11.5px; color: var(--sub); min-width: 96px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  /* 상품 대표 순위 칸: 가격비교 배지를 같은 칸 안(순위 아래)에 넣어 그리드 열이 밀리지 않게 한다 */
+  .rank-cell { display: flex; flex-direction: column; align-items: stretch; gap: 3px; }
+  .rank-cell .catalog-badge { align-self: center; margin-left: 0; padding: 1px 6px; font-size: 10px; }
   .catalog-badge {
     margin-left: 4px;
     padding: 2px 6px;
@@ -2193,7 +2196,9 @@ function renderProductCard(product, categoryName) {
         <div class="product-sub"><span class="product-code-inline">${esc(product.code)}</span>${priceHtml}</div>
       </div>
       <span class="main-keyword-cell"><span>${esc(mainKeyword?.keyword || "-")}</span></span>
-      ${rankBadgeHtml(mainKeyword ? mainKeyword.rank : undefined)}${catalogBadgeHtml(mainKeyword)}
+      ${mainKeyword?.is_catalog
+        ? `<span class="rank-cell">${rankBadgeHtml(mainKeyword.rank)}${catalogBadgeHtml(mainKeyword)}</span>`
+        : rankBadgeHtml(mainKeyword ? mainKeyword.rank : undefined)}
       ${deltaHtml(mainKeyword?.delta ?? null)}
       <span class="product-count">보조 ${subCount}개</span>
       <span class="product-actions">
