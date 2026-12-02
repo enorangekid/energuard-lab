@@ -1469,7 +1469,7 @@ const NAVER_SETTLE_HEADERS = ["상품주문번호", "구분", "상품명", "정�
 
 function parseNaverSettleRows(rawRows) {
   if (!rawRows.length || !NAVER_SETTLE_HEADERS.every(header => header in rawRows[0])) {
-    return { error: "수수료 상세 내역 형식을 인식하지 못했습니다. 스마트스토어센터에서 받은 PaySettleCommissionDetail 엑셀인지 확인해 주세요." };
+    return { error: "수수료 상세 내역 형식을 인식하지 못했습니다. 정산관리 > 정산내역(일별/건별) > 건별정산내역 > 수수료 상세내역 엑셀다운(PaySettleCommissionDetail)으로 받은 파일인지 확인해 주세요(그냥 엑셀다운 파일은 안 됩니다)." };
   }
   const sign = value => (value > 0 ? 1 : value < 0 ? -1 : 0);
   const orders = new Map(); // 상품주문번호 → { net, recalled } (판매 수수료 줄 기준)
@@ -1595,7 +1595,7 @@ function renderNaverSettleBody() {
 function naverSettleBodyHtml() {
   if (naverSettle.months === null) return `<div class="empty">불러오는 중...</div>`;
   if (naverSettle.error) return `<div class="empty">수수료 상세 자료를 불러오지 못했습니다: ${esc(naverSettle.error)}</div>`;
-  if (!naverSettle.months.length) return `<div class="empty">저장된 수수료 상세 자료가 없습니다. 스마트스토어센터에서 받은 수수료 상세 내역(PaySettleCommissionDetail) 엑셀을 업로드해 주세요.</div>`;
+  if (!naverSettle.months.length) return `<div class="empty">저장된 수수료 상세 자료가 없습니다. 스마트스토어센터 정산관리 > 정산내역(일별/건별) > 건별정산내역 > 수수료 상세내역 엑셀다운 파일(PaySettleCommissionDetail)을 업로드해 주세요.</div>`;
   const pct = (part, whole) => formatPercentValue(whole ? part / whole * 100 : 0);
   const monthLabel = item => {
     const [year, month] = item.month.split("-").map(Number);
@@ -1699,7 +1699,7 @@ function naverSettleCardHtml() {
             <span class="summary-section-title app-card-title">수수료·정산</span>
             <span class="summary-section-subtitle app-card-subtitle">정산 수수료 내역으로 보는 수수료율·마케팅 유입·쇼핑커넥트·결제수단 구조입니다. 매출 금액은 위 판매분석 기준입니다.</span>
           </div>
-          <label class="expand-all-btn" title="스마트스토어센터 정산관리에서 수수료 상세 내역(PaySettleCommissionDetail)을 엑셀로 내려받아 업로드 (여러 개 선택 가능)">
+          <label class="expand-all-btn" title="스마트스토어센터 정산관리 > 정산내역(일별/건별) > 건별정산내역 > 수수료 상세내역 엑셀다운으로 받은 파일(PaySettleCommissionDetail)을 업로드 (여러 개 선택 가능)">
             수수료 상세 엑셀 업로드
             <input class="file-input" id="naverSettleFile" type="file" accept=".xlsx,.xls" multiple style="display:none;">
           </label>
