@@ -73,14 +73,23 @@ serve(async (req) => {
     // 2026-11-02 실측: gemini-3.8-flash는 보고서 입력(약 2만 자)에서 70~130초 이상 걸리거나 끝나지 않았고,
     // 2.5 Flash(추론 끔)는 예전처럼 빠르다. 보고서·채팅 모두 2.5 Flash를 쓴다.
     // 보고서 모드는 입력을 자르지 않고(96,000자까지), 입력 길이 검증값을 함께 돌려준다.
-    const attempts = [{ model: 'gemini-2.5-flash', thinking: { thinkingBudget: 0 }, label: 'off', timeoutMs: 120000 }]
+    // 2026-12-01부터 구글이 gemini-2.5-flash 요청을 gemini-3.5-flash-lite로 자동 연결한다(changelog).
+    // 이 연결 방식으로는 지금 잘 돌고, 모델 이름을 직접 바꾸면 3.x 파라미터(thinking_level 등) 호환 문제가 생길 수 있어 이름은 그대로 둔다.
+    // 3.x 모델은 무료 등급에서 구글 검색 연동 허용량이 없어 검색을 켠 요청이 429로 막힌다(2026-12-03 실측: 맞춤법 검사 등 검색 없는 요청은 정상).
+    // 그래서 검색을 켠 요청이 429/서버 오류면 검색 없이 한 번 더 보내고, 답변 앞에 그 사실을 알린다.
+    const baseAttempt = { model: 'gemini-2.5-flash', thinking: { thinkingBudget: 0 }, label: 'off', timeoutMs: 120000 }
+    const attempts = searchEnabled
+      ? [{ ...baseAttempt, search: true }, { ...baseAttempt, search: false, label: 'off-nosearch' }]
+      : [{ ...baseAttempt, search: false }]
     const startedAt = Date.now()
-    const buildBody = (thinkingConfig: Record<string, unknown>) => JSON.stringify({
+    const buildBody = (thinkingConfig: Record<string, unknown>, withSearch: boolean, searchFellBack: boolean) => JSON.stringify({
         systemInstruction: {
           parts: [{
             text: reportMode
               ? `너는 에너가드컴퍼니의 매출·광고 보고서 분석가야. 제공된 데이터만 사용해 실제 실적과 증감액, 집계 기준을 구분하고 인과관계를 단정하지 마. 요청된 JSON 형식으로만 최종 분석을 출력해. 오늘 날짜와 시간은 ${koreaTime}이야.`
-              : searchEnabled
+              : searchFellBack
+              ? `너는 '에너가드컴퍼니'의 만능 AI 비서야. 오늘 날짜와 시간은 ${koreaTime}이야. 지금은 실시간 검색을 쓸 수 없는 상태야. 알고 있는 범위에서 바로 답하고, 최신 경기 결과·순위·시세처럼 검색이 필요한 수치는 추측하지 말고 확인하지 못했다고 말해. "잠시 찾아보겠습니다" 같은 지연성 멘트는 쓰지 마.`
+              : withSearch
               ? `너는 '에너가드컴퍼니'의 만능 AI 비서야. 오늘 날짜와 시간은 ${koreaTime}이야.
 
 [절대 규칙]
@@ -93,7 +102,7 @@ serve(async (req) => {
           }]
         },
         contents: normalizedHistory,
-        ...(searchEnabled ? { tools: [{ googleSearch: {} }] } : {}),
+        ...(withSearch ? { tools: [{ googleSearch: {} }] } : {}),
         generationConfig: {
           ...(reportMode ? { responseMimeType: 'application/json', maxOutputTokens: 16384 } : {}),
           thinkingConfig
@@ -112,11 +121,17 @@ serve(async (req) => {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           signal: AbortSignal.timeout(attempt.timeoutMs),
-          body: buildBody(attempt.thinking),
+          body: buildBody(attempt.thinking, attempt.search, searchEnabled && !attempt.search),
         })
         const data = await response.json()
         const elapsedMs = Date.now() - startedAt
         if (response.ok) {
+          if (searchEnabled && !attempt.search) {
+            const firstPart = data?.candidates?.[0]?.content?.parts?.[0]
+            if (firstPart && typeof firstPart.text === 'string') {
+              firstPart.text = `(구글 검색 한도 때문에 실시간 검색 없이 답했어요. 최신 정보는 정확하지 않을 수 있습니다.)\n\n${firstPart.text}`
+            }
+          }
           return json(reportMode
             ? {
                 ...data,
@@ -131,8 +146,9 @@ serve(async (req) => {
         const apiMessage = data?.error?.message || `Gemini 요청에 실패했습니다. (${response.status})`
         failures.push(`${attempt.model}: ${apiMessage}`)
         failStatus = response.status
-        // 한도(429)·서버 오류만 다음 모델로 넘기고, 요청 자체가 잘못된 경우(4xx)는 바로 돌려준다.
-        if (!(response.status === 429 || response.status >= 500)) {
+        // 한도(429)·서버 오류만 다음 시도로 넘기고, 요청 자체가 잘못된 경우(4xx)는 바로 돌려준다.
+        // 단 검색을 켠 시도는 어떤 오류든 검색 없는 시도가 남아 있으면 그쪽으로 넘긴다.
+        if (!(response.status === 429 || response.status >= 500 || (attempt.search && i < attempts.length - 1))) {
           return json({ error: apiMessage, model: attempt.model, elapsedMs }, response.status)
         }
       } catch (error) {

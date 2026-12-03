@@ -725,7 +725,7 @@ async function sendAiWorkChat() {
   } catch (err) {
     hideAiTyping();
     aiWorkChatHistory.pop();
-    appendAiChatMessage("model", err.message && err.message.includes("너무 오래") ? err.message : "통신 오류가 발생했습니다. gemini-chat 함수 상태를 확인해 주세요.");
+    appendAiChatMessage("model", err.message && err.message.includes("너무 오래") ? err.message : `AI 응답 오류: ${err.message || "gemini-chat 함수 상태를 확인해 주세요."}`);
   }
 }
 
