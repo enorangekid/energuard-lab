@@ -904,7 +904,10 @@ async function fetchCollectionContext(config) {
     // 못 찾는 경우가 있다 — 그럴 땐 상품명으로 마스터/이력과 매칭해서 진짜 코드를 역추적한다.
     // alt_codes: 가격비교 카탈로그 카드(판매처 이름·상품코드 없이 카탈로그 번호만 잡힘)를 우리 상품으로
     // 인식하는 데 쓴다. 컬럼이 없는 환경이면 alt_codes 없이 다시 시도한다.
-    fetchJson(`/rest/v1/product_rankings?select=code,name,alt_codes&code=neq.&name=neq.&limit=5000`)
+    // company_name: 마스터가 어느 스토어 상품인지(비어 있으면 기본 스토어 "한국 단열"). 같은 카탈로그가 여러 스토어의
+    // 검색에 함께 나오므로, 지금 수집 중인 스토어의 마스터 alt_codes만 써야 다른 스토어 상품으로 잘못 저장되지 않는다.
+    fetchJson(`/rest/v1/product_rankings?select=code,name,alt_codes,company_name&code=neq.&name=neq.&limit=5000`)
+      .catch(() => fetchJson(`/rest/v1/product_rankings?select=code,name,alt_codes&code=neq.&name=neq.&limit=5000`))
       .catch(() => fetchJson(`/rest/v1/product_rankings?select=code,name&code=neq.&name=neq.&limit=5000`).catch(() => [])),
   ]);
   const knownProducts = new Map();
@@ -935,6 +938,8 @@ async function fetchCollectionContext(config) {
     const code = String(row.code || "").trim();
     const nameKey = compact(row.name);
     if (code && nameKey) codeByName.set(nameKey, code);
+    const masterOwner = compact(row.company_name || "한국 단열");
+    if (masterOwner !== compact(config.storeName)) return; // 다른 스토어 마스터의 대체 코드는 쓰지 않는다
     (Array.isArray(row.alt_codes) ? row.alt_codes : []).forEach((alt) => {
       const altCode = String(alt || "").trim();
       if (!code || !altCode || altCode === code) return;
