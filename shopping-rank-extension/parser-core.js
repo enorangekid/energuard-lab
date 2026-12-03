@@ -108,6 +108,24 @@
     };
   }
 
+  // 가격비교 카탈로그 카드의 "쇼핑몰별 최저가" 목록(최저가순 상위 5곳)과 전체 판매처 수.
+  // lowMallList 각 항목: { mallSeq(판매처 번호), mallPid(그 판매처의 상품번호), price, chnlName/name }.
+  // 일반 상품 레코드에는 없으므로 빈 객체를 돌려줘 저장 데이터가 불어나지 않게 한다.
+  function catalogMallInfo(record) {
+    record = unwrapProductRecord(record);
+    const list = Array.isArray(record?.lowMallList) ? record.lowMallList : [];
+    if (!list.length) return {};
+    return {
+      catalogMalls: list.map((mall) => ({
+        mallSeq: String(mall?.mallSeq ?? ""),
+        mallPid: String(mall?.mallPid ?? ""),
+        price: Number(String(mall?.price ?? "").replace(/[^0-9.-]/g, "")) || 0,
+        name: String(mall?.chnlName || mall?.name || ""),
+      })),
+      catalogMallCount: Number(record?.mallCount) || list.length,
+    };
+  }
+
   function productShapeScore(record) {
     if (!record || Array.isArray(record) || typeof record !== "object") return 0;
     record = unwrapProductRecord(record);
@@ -253,6 +271,7 @@
         providerId: String(firstValue(record, ["providerId", "mallSeq", "mallNo", "provider_id"])),
         mallName: String(firstValue(record, ["mallName", "mallNm", "storeName"])),
         ...metadata,
+        ...catalogMallInfo(record),
       });
     });
     return { products, path: candidate.path };

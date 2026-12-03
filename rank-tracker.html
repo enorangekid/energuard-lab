@@ -351,7 +351,7 @@
   .keyword-main { font-size: 11.5px; color: var(--sub); min-width: 96px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   /* 상품 대표 순위 칸: 가격비교 배지를 같은 칸 안(순위 아래)에 넣어 그리드 열이 밀리지 않게 한다 */
   .rank-cell { display: flex; flex-direction: column; align-items: stretch; gap: 3px; }
-  .rank-cell .catalog-badge { align-self: center; margin-left: 0; padding: 1px 6px; font-size: 10px; }
+  .rank-cell .catalog-badge { align-self: center; margin-left: 0; padding: 1px 6px; font-size: 10px; text-align: center; }
   .catalog-badge {
     margin-left: 4px;
     padding: 2px 6px;
@@ -1111,7 +1111,9 @@ async function fetchHistory(store) {
   const order = `&order=collected_date.desc,checked_at.desc,id.desc`;
   const headers = { "apikey": SUPABASE_ANON_KEY, "Authorization": "Bearer " + SUPABASE_ANON_KEY };
   const selects = [
-    // is_catalog: 가격비교 카탈로그 카드로 잡힌 순위(컬럼이 없으면 400 → 아래 select로 폴백)
+    // is_catalog / catalog_rank / catalog_malls: 가격비교 카탈로그 카드로 잡힌 순위와 카탈로그 안 우리 순위·판매처 수
+    // (컬럼이 없으면 400 → 아래 select로 폴백)
+    `&select=id,keyword,main_keyword,is_sub,source,rank,max_rank,product_code,product_name,product_image,product_link,product_price,search_volume_pc,search_volume_mobile,search_volume_total,collected_date,checked_at,is_catalog,catalog_rank,catalog_malls`,
     `&select=id,keyword,main_keyword,is_sub,source,rank,max_rank,product_code,product_name,product_image,product_link,product_price,search_volume_pc,search_volume_mobile,search_volume_total,collected_date,checked_at,is_catalog`,
     `&select=id,keyword,main_keyword,is_sub,source,rank,max_rank,product_code,product_name,product_image,product_link,product_price,search_volume_pc,search_volume_mobile,search_volume_total,collected_date,checked_at`,
     `&select=id,keyword,main_keyword,is_sub,source,rank,max_rank,product_code,product_name,product_image,product_link,product_price,collected_date,checked_at`,
@@ -1190,10 +1192,16 @@ function rankBadgeHtml(rank) {
 }
 
 // 가격비교 카탈로그 카드로 잡힌 순위(상품 하나만 묶인 경우 등)는 일반 노출 순위와 구분해서 표시한다.
+// 카탈로그 안 우리 순위는 "쇼핑몰별 최저가" 상위 5곳에서 우리 판매처가 몇 번째인지로 센다(5곳 밖이면 "5위 밖").
 function catalogBadgeHtml(keywordRow) {
-  return keywordRow?.is_catalog
-    ? `<span class="catalog-badge" title="가격비교 카탈로그로 묶여 노출된 순위입니다">가격비교</span>`
-    : "";
+  if (!keywordRow?.is_catalog) return "";
+  const malls = Number(keywordRow.catalog_malls) || 0;
+  const rank = Number(keywordRow.catalog_rank) || 0;
+  const detail = malls ? ` ${rank ? rank + "위" : "5위 밖"}/${malls}곳` : "";
+  const tip = malls
+    ? `가격비교 카탈로그로 묶여 노출된 순위입니다. 카탈로그 안에서 우리 판매처는 최저가순 ${rank ? rank + "위" : "5위 밖"}, 전체 판매처 ${malls}곳입니다.`
+    : "가격비교 카탈로그로 묶여 노출된 순위입니다.";
+  return `<span class="catalog-badge" title="${esc(tip)}">가격비교${detail}</span>`;
 }
 
 function productUrl(product) {

@@ -183,4 +183,31 @@ assert.deepEqual(brandInSpecsResult.products[0].specs, ["1m", "10T"]);
 assert.deepEqual(wrappedResult.products[0].tags, ["은박단열재", "외벽단열재"]);
 assert.equal(wrappedResult.products[0].link, "https://example.com/wrapped");
 
+// 가격비교 카탈로그 카드(2026-12-03 실측, 라이트폼): 판매처 이름·상품코드 없이 nvMid와 쇼핑몰별 최저가 목록(lowMallList)만 있다.
+const catalogResult = parser.parseNextDataProducts({
+  props: { pageProps: { products: [{
+    productTitle: "라이트폼 경질 이액형 폴리우레탄폼",
+    nvMid: "60325258064",
+    lowPrice: 370000,
+    price: "370000",
+    mallCount: 6,
+    mallName: "",
+    lowMallList: [
+      { nvMid: "83372404017", mallSeq: "633439", mallPid: "5827904603", price: "370000", chnlName: "벽산단열재", name: "벽산단열재" },
+      { nvMid: "87870267290", mallSeq: "329308", mallPid: "10325763088", price: "370000", chnlName: "한국 단열", name: "한국 단열" },
+      { nvMid: "52821666035", mallSeq: "17703", mallPid: "3448591693", price: "400500", name: "11번가" },
+    ],
+  }] } },
+}, 1).products[0];
+assert.equal(catalogResult.catalogMallCount, 6, "카탈로그 전체 판매처 수를 읽어야 합니다.");
+assert.equal(catalogResult.catalogMalls.length, 3);
+assert.equal(catalogResult.catalogMalls[1].mallSeq, "329308");
+assert.equal(catalogResult.catalogMalls[1].mallPid, "10325763088");
+assert.equal(catalogResult.catalogMalls[1].name, "한국 단열");
+assert.equal(catalogResult.catalogMalls[2].price, 400500);
+const plainResult = parser.parseNextDataProducts({
+  props: { pageProps: { products: [{ productTitle: "일반 상품", channelProductNo: "PLAIN1", price: 1000, mallName: "A몰" }] } },
+}, 1).products[0];
+assert.equal(plainResult.catalogMalls, undefined, "일반 상품에는 카탈로그 목록을 붙이지 않습니다.");
+
 console.log("parser smoke tests passed");

@@ -1892,6 +1892,15 @@ async function saveSearchSnapshot(config, keywordMeta, products, runId, context)
     }
   });
 
+  // 카탈로그 카드의 "쇼핑몰별 최저가" 목록(최저가순 상위 5곳)과 판매처 수 — naver_product_id(카탈로그 번호)로 찾는다.
+  const catalogInfoById = new Map();
+  products.forEach((product) => {
+    const id = String(product.naverProductId || "").trim();
+    if (id && Array.isArray(product.catalogMalls) && product.catalogMalls.length) {
+      catalogInfoById.set(id, { malls: product.catalogMalls, count: Number(product.catalogMallCount) || product.catalogMalls.length });
+    }
+  });
+
   const snapshotByKey = new Map();
   products.forEach((product) => {
     // 가격비교 카탈로그 카드(우리 상품 하나만 묶인 경우 등)는 판매처 이름·상품코드 없이 카탈로그 번호만
@@ -1982,7 +1991,18 @@ async function saveSearchSnapshot(config, keywordMeta, products, runId, context)
       // 상품코드 없이 카탈로그 번호만 있고 마스터 alt_codes에 등록된 카드 → 등록된 마스터 기준 코드로 합치고
       // 가격비교 표시. 한 카탈로그에 우리 상품이 여러 개 묶였으면 묶인 상품 모두에 같은 순위를 준다.
       const catalogCodes = !product.product_code ? catalogMasterCodes(context, product.naver_product_id) : [];
-      if (catalogCodes.length) return catalogCodes.map((code) => ({ ...product, isCatalog: true, resolvedCode: code }));
+      if (catalogCodes.length) {
+        // 카탈로그 안 우리 순위: "쇼핑몰별 최저가" 상위 5곳에서 우리 판매처(providerId)가 몇 번째인지.
+        // 5곳 안에 없으면 null(5위 밖)이고, 판매처 수는 항상 저장한다.
+        // 목록의 판매처가 전부 우리 것이면(우리 상품만 묶인 카탈로그 — 판매처 수가 우리 옵션·상품 수일 뿐 경쟁자가
+        // 없다) 순위·판매처 수는 의미가 없어서 저장하지 않는다(화면엔 "가격비교"만 표시).
+        const info = catalogInfoById.get(String(product.naver_product_id || "").trim());
+        const onlyOwnMalls = !!info && info.malls.every((mall) => mall.mallSeq && knownProviderIds.has(mall.mallSeq));
+        const ownIndex = info && !onlyOwnMalls ? info.malls.findIndex((mall) => mall.mallSeq && knownProviderIds.has(mall.mallSeq)) : -1;
+        const catalogRank = ownIndex >= 0 ? ownIndex + 1 : null;
+        const catalogMalls = info && !onlyOwnMalls ? info.count : null;
+        return catalogCodes.map((code) => ({ ...product, isCatalog: true, resolvedCode: code, catalogRank, catalogMalls }));
+      }
       return [{
         ...product,
         isCatalog: false,
@@ -2042,6 +2062,8 @@ async function saveSearchSnapshot(config, keywordMeta, products, runId, context)
         collected_date: collectedDate,
         source: "curated",
         is_catalog: !!product.isCatalog, // 가격비교 카탈로그 카드로 잡힌 순위
+        catalog_rank: product.isCatalog ? (product.catalogRank ?? null) : null, // 카탈로그 안 우리 순위(상위 5곳 밖이면 null)
+        catalog_malls: product.isCatalog ? (product.catalogMalls ?? null) : null, // 카탈로그 전체 판매처 수
         ...volumeFields,
   }));
   previousKeywordProducts.forEach((previous, code) => {
@@ -2069,7 +2091,7 @@ async function saveSearchSnapshot(config, keywordMeta, products, runId, context)
         product_price: Number(previous.product_price) || 0,
         collected_date: collectedDate,
         source: "curated",
-        is_catalog: false,
+        is_catalog: false, catalog_rank: null, catalog_malls: null,
         ...volumeFields,
     });
   });
@@ -2080,7 +2102,7 @@ async function saveSearchSnapshot(config, keywordMeta, products, runId, context)
       rank: null, max_rank: config.pageCount * 40, checked_at: now,
       product_code: "", product_name: "", product_image: "", product_link: "",
       product_price: 0, collected_date: collectedDate,
-      source: "curated", is_catalog: false,
+      source: "curated", is_catalog: false, catalog_rank: null, catalog_malls: null,
       ...volumeFields,
     });
   }
