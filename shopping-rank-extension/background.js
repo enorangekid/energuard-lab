@@ -2242,6 +2242,10 @@ async function runCollection(config) {
     const [context] = await Promise.all([fetchCollectionContext(config), cleanupOldSnapshots()]);
 
     for (const keywordMeta of config.keywords) {
+      // 시작할 때 한 번만 확인하면(토큰 만료 90초 전까지는 갱신하지 않는다) 토큰이 거의 끝나갈 때 시작한 수집은
+      // 도중에 만료되어 뒤쪽 키워드가 전부 "JWT expired"로 저장에 실패한다(2026-12-03 실측). 키워드마다 확인해 갱신한다.
+      // 갱신 자체가 실패하면(리프레시 토큰 만료) 수집 전체를 멈추고 다시 로그인하라고 알린다.
+      await ensureAuthenticatedSession();
       const completedBeforeKeyword = completed; // 이 키워드가 통째로 실패했을 때 진행률을 채우는 데 씀
       const allProducts = [];
       let previousFingerprint = "";
