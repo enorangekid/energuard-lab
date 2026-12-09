@@ -785,7 +785,7 @@ const STORE_CATEGORY_DISPLAY_KEYWORDS = {
   "에너가드컴퍼니": {
     "아이소핑크": ["아이소핑크"],
     "비드법단열재": ["비드법단열재"],
-    "준불연단열재": ["PF보드", "경질우레탄보드", "준불연비드법", "준불연열반사"],
+    "준불연단열재": ["PF보드", "경질우레탄보드", "단열배수판", "준불연비드법", "준불연열반사"],
     "불연열반사": ["불연열반사"],
     "열반사단열재": ["열반사단열재"],
   },
@@ -794,7 +794,7 @@ const STORE_CATEGORY_DETAIL_KEYWORDS = {
   "에너가드컴퍼니": {
     "아이소핑크": ["아이소핑크", "XPS단열재", "압출법단열재"],
     "비드법단열재": ["비드법단열재", "EPS단열재", "스티로폼단열재"],
-    "준불연단열재": ["PF보드", "경질우레탄보드", "준불연비드법", "준불연열반사", "페놀폼", "심재준불연", "우레탄보드", "난연단열재", "준불연단열재"],
+    "준불연단열재": ["PF보드", "경질우레탄보드", "단열배수판", "준불연비드법", "준불연열반사", "페놀폼", "심재준불연", "우레탄보드", "난연단열재", "준불연단열재"],
     "불연열반사": ["불연열반사", "불연단열재", "미네랄울", "글라스울"],
     "열반사단열재": ["열반사단열재", "은박단열재", "온도리"],
   },
@@ -827,6 +827,8 @@ const CATEGORY_SUBGROUPS = {
   "준불연단열재": [
     { key: "pf", label: "PF보드", detail: "PF보드" },
     { key: "urethane", label: "경질우레탄보드", detail: "경질우레탄보드" },
+    // 마스터(product_rankings) 등록 전인 상품은 detail_category가 없어서 keyword로 배정한다.
+    { key: "drain", label: "단열배수판", detail: "단열배수판", keyword: "단열배수판" },
     { key: "bead", label: "준불연비드법", detail: "준불연비드법" },
     { key: "mineral", label: "준불연열반사", detail: "준불연열반사" },
   ],
@@ -838,6 +840,9 @@ function resolveSubgroup(product, categoryName) {
   if (!groups) return null;
   const byDetail = groups.find(group => group.detail === product.detailCategory);
   if (byDetail) return byDetail.key;
+  const byKeyword = !product.detailCategory
+    && groups.find(group => group.keyword && product.keywords.some(k => k.keyword === group.keyword));
+  if (byKeyword) return byKeyword.key;
   return "etc";
 }
 
