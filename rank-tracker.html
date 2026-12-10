@@ -1106,7 +1106,34 @@ async function fetchAllPaged(url, headers, pageSize = 1000, maxPages = 30, concu
   return { ok: true, rows };
 }
 
+// DB 함수 rank_history_compact의 압축 응답을 원래 행 모양으로 푼다. 객체는 행 그대로,
+// 배열 [gid, 날짜, 순위]는 앞에서 마지막으로 나온 같은 gid 행에 날짜·순위만 바꾼 행이다.
+function expandCompactHistory(items) {
+  const templates = new Map();
+  return items.map(item => {
+    if (!Array.isArray(item)) {
+      templates.set(item.gid, item);
+      return item;
+    }
+    const [gid, date, rank] = item;
+    return { ...templates.get(gid), collected_date: date, rank };
+  });
+}
+
 async function fetchHistory(store) {
+  // 전체 기간을 한 번에 받는다. 함수가 없거나 실패하면 예전처럼 나눠 받는다(최근 30,000행).
+  try {
+    const response = await fetch(`${SUPABASE_URL}/rest/v1/rpc/rank_history_compact`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "apikey": SUPABASE_ANON_KEY, "Authorization": "Bearer " + SUPABASE_ANON_KEY },
+      body: JSON.stringify({ p_store: store }),
+    });
+    if (response.ok) return expandCompactHistory(await response.json());
+  } catch (_) { /* 아래 방식으로 재시도 */ }
+  return fetchHistoryPaged(store);
+}
+
+async function fetchHistoryPaged(store) {
   // source=naver_diagnosis(네이버 관리자 순위진단 "주목" 키워드)는 수집기 자체를 없앴고
   // 의미 있는 발견도 거의 없어 화면에서도 걷어낸다 — 조회 단계에서부터 빼면 isDiscoveredKeyword를
   // 쓰던 하위 로직(뱃지 표시·카테고리 분류·중복 정리) 전부가 자연스럽게 무력화된다.
