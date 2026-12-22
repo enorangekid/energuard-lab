@@ -325,6 +325,8 @@
   }
 
   .metric-cmp { display: flex; gap: 6px; margin-top: 8px; flex-wrap: wrap; }
+  .weather-note { font-size: 12px; font-weight: 600; color: #667085; margin: 0 0 8px; text-align: right; }
+  .weather-note:empty { display: none; }
   .metric-cmp .cmp {
     display: inline-flex; align-items: center; gap: 2px; font-size: 10.5px; font-weight: 800;
     padding: 1px 6px; border-radius: 8px; background: var(--dark-tint); color: var(--sub); white-space: nowrap;
@@ -619,6 +621,8 @@
       </button>
     </div>
   </header>
+
+  <div id="weatherNote" class="weather-note"></div>
 
   <div class="analysis-filterbar app-filterbar">
     <div class="analysis-store-row">
@@ -4905,6 +4909,7 @@ function render() {
   if (activeSubtab[activePlatform] === "sales") renderSalesPanel();
   else renderAdsPanel();
   renderMonthQuick(); // 플랫폼/탭이 바뀌면 "채워진 월" 기준도 달라지므로 다시 계산
+  renderWeatherNote();
 }
 
 function currentAdLoadKey() {
@@ -5271,6 +5276,63 @@ async function callAdFn(payload) {
   const data = await res.json().catch(() => ({}));
   if (!res.ok || data.error) throw new Error(data.error || "광고 함수 호출 실패");
   return data;
+}
+
+// ── 기온 참고 지표(서울, 기상청) ─────────────────────────────────────────
+const WEATHER_FN_URL = SUPABASE_URL + "/functions/v1/weather-kma";
+const weatherCache = new Map();
+let weatherNoteKey = "";
+
+async function fetchWeather(dateFrom, dateTo, prev) {
+  const key = [dateFrom, dateTo, prev?.from, prev?.to].join("|");
+  if (!weatherCache.has(key)) {
+    const request = fetch(WEATHER_FN_URL, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "apikey": SUPABASE_ANON_KEY, "Authorization": "Bearer " + SUPABASE_ANON_KEY },
+      body: JSON.stringify({ dateFrom, dateTo, prev }),
+    }).then(async res => {
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || data.error) throw new Error(data.error || "기온 자료 조회 실패");
+      return data;
+    });
+    request.catch(() => weatherCache.delete(key));
+    weatherCache.set(key, request);
+  }
+  return weatherCache.get(key);
+}
+
+// "이번 기간 -1.2℃ · 작년 같은 기간보다 -2.0℃ · 평년보다 -0.5℃"
+function weatherSummary(data) {
+  const cur = data?.cur;
+  if (!cur || cur.avg == null) return "";
+  const gap = base => {
+    const diff = Math.round((cur.avg - base) * 10) / 10;
+    return diff === 0 ? "와 같음" : `보다 ${Math.abs(diff).toFixed(1)}℃ ${diff > 0 ? "높음" : "낮음"}`;
+  };
+  const parts = [`평균 ${cur.avg.toFixed(1)}℃`];
+  if (data.year?.avg != null) parts.push(`작년 같은 기간(${data.year.avg.toFixed(1)}℃)${gap(data.year.avg)}`);
+  if (cur.normal != null) parts.push(`평년(${cur.normal.toFixed(1)}℃)${gap(cur.normal)}`);
+  const range = `${cur.from.slice(5)}~${cur.to.slice(5)}${cur.days < cur.totalDays ? `, 자료 ${cur.days}/${cur.totalDays}일` : ""}`;
+  return `${data.station} 기온(${range}): ${parts.join(" · ")}`;
+}
+
+async function renderWeatherNote() {
+  const box = document.getElementById("weatherNote");
+  const dateFrom = document.getElementById("dateFrom").value;
+  const dateTo = document.getElementById("dateTo").value;
+  const key = dateFrom + "|" + dateTo;
+  if (!box || key === weatherNoteKey) return;
+  weatherNoteKey = key;
+  box.textContent = "";
+  if (!dateFrom || !dateTo) return;
+  try {
+    const text = weatherSummary(await fetchWeather(dateFrom, dateTo));
+    if (weatherNoteKey === key) box.textContent = text;
+  } catch (error) {
+    if (weatherNoteKey !== key) return;
+    weatherNoteKey = ""; // 다음 화면 갱신 때 다시 시도
+    box.textContent = "기온 자료를 불러오지 못했습니다: " + error.message;
+  }
 }
 
 // 저장된 데이터만 읽는다 (네이버 API 호출 없음, 1~2초). 수집은 collectNaverAds()에서 별도로.
@@ -6120,9 +6182,21 @@ async function reportBuildContext(platform, cur, prev, year) {
     });
   }
   const notes = reportDataNotes(platform, cur, prev, year);
+  // 기온은 참고 지표라서 못 가져와도 보고서는 그대로 만든다.
+  let weather = "";
+  let weatherPrompt = null;
+  try {
+    const data = await fetchWeather(cur.dateFrom, cur.dateTo, { from: prev.dateFrom, to: prev.dateTo });
+    weather = weatherSummary(data);
+    if (weather) {
+      if (data.prev?.avg != null) weather += ` · 전기간 ${data.prev.avg.toFixed(1)}℃`;
+      weatherPrompt = weather;
+    }
+  } catch (_) {}
   return {
-    lines, notes, seasonality,
+    lines, notes, seasonality, weather,
     prompt: {
+      기온: weatherPrompt || "데이터 없음",
       달력: Object.fromEntries([["이번기간", cur], ["전기간", prev], ["작년동기", year]].map(([k, p]) => [k, p.calendar.summary])),
       명절: festival,
       일평균_영업일_주말: lines.filter(l => l.label.startsWith(salesLabel)).map(l => `${l.label.split(" · ")[1]}: ${l.text}`),
@@ -6556,6 +6630,7 @@ async function naverReportGenerateInsights(cur, prev, year) {
 - 숫자를 인용해 근거를 보이되, 자료에 없는 숫자·사실은 만들지 말 것. "데이터 없음" 항목은 건너뛸 것.
 - 증감 기여가 큰 변화부터 다루고, 기여도분해로 어느 요인·상품군(개별 상품보다 상품군 단위)에서 변했는지 설명할 것. 요인의 크기와 원인 확정은 구분할 것.
 - 달력_계절성: 영업일 수·연휴 구성이 기간마다 다르면 원인 후보로 먼저 짚고 영업일 일평균을 함께 인용할 것. 연휴가 있으면 기간의 앞쪽인지 뒤쪽인지 확인한 뒤 '기간 후반 가속·둔화'를 해석하고, 그 기간에 있는 연휴를 없다고 쓰지 말 것.
+- 달력_계절성의 기온은 참고 지표다. 기온과 매출이 같은 방향이어도 원인으로 단정하지 말고 '함께 움직였다'까지만 쓰며, 데이터 없음이면 언급하지 말 것.
 - 전기간·작년 동기의 방향이 서로 다르거나, 신규·재구매 고객 추세가 다르거나, 광고 유형별 효율 차이가 크면 짚을 것.
 - 광고비는 CPC 경매라 노출·클릭률·CPC 변화만으로도 늘어난다. '예산 증액'으로 쓰지 말고 광고비요인과 증분 ROAS로 설명하며, 비용·ROAS 없이 전환 건수만으로 효율을 단정하지 말 것.
 - '네이버 서비스 > 스토어 내부'는 상품 상세 도달 직전 경로일 뿐 최초 유입원이 아니다. 외부 유입·신규 고객·프로모션 성과로 단정하지 말고, 네이버플러스스토어와 합산하지 말 것.
@@ -6698,6 +6773,7 @@ function reportAnalysisSheet(wb, ai, periods, platform) {
   }
   line("분석 리포트", "핵심 변화와 다음 실행", { bold: true });
   line("조회 기간", `${periods[0].dateFrom} ~ ${periods[0].dateTo}`);
+  if (ai.context?.weather) line("기온 참고", ai.context.weather);
   if (ai.verification?.model) line("분석 모델", ai.verification.model);
   line("참고", "원인 해석은 추가 확인이 필요합니다. 파란 밑줄의 상품명을 누르면 해당 상품을 확인할 수 있습니다.", { italic: true, color: "FF666666" });
   const notes = ai.context?.notes || [];
@@ -7226,6 +7302,7 @@ async function coupangReportGenerateInsights(cur, prev, year) {
 - 핵심 합계의 확정증감은 코드가 계산한 사실이다. 같은 지표를 서술할 때 방향(증가/감소/상승/하락)과 증감률을 그대로 따르고, 다시 계산하거나 반대로 쓰지 말 것. '악화/개선' 같은 평가어도 해당 지표의 확정증감 방향과 일치할 때만 쓸 것.
 - 어떤 지표가 오르고 내렸는지, 어떤 지표 사이에 엇갈림이 있는지는 미리 가정하지 말고 확정증감과 변화 탐지 결과에서만 판단할 것.
 - 달력_계절성에서 영업일 수·연휴·휴가철·연말연시 구성이 비교 기간 사이에 다르면 증감의 원인 후보로 먼저 언급하고, 영업일 일평균 확정증감을 함께 인용할 것(원인을 단정하지 말 것). 추석·설날 같은 명절 위치가 다르면 반드시 짚을 것.
+- 달력_계절성의 기온은 참고 지표다. 기온과 매출이 같은 방향이어도 원인으로 단정하지 말고 '함께 움직였다'까지만 쓰며, 데이터 없음이면 언급하지 말 것.
 - 기간 후반 둔화·가속 같은 흐름은 연휴 포함 여부와 영업일 기준 비교를 먼저 확인한 뒤 서술할 것.
 - 계절성의 작년 같은 구간 변화가 올해 변화와 같은 방향이면 계절적 패턴일 가능성을, 다르면 올해 고유 변화일 가능성을 언급하고, 12개월 범위에서 이번 기간의 위치를 참고할 것.
 - 데이터주의에 적힌 한계(자료 누락, 기간 정의)는 관련 항목을 서술할 때 그대로 반영할 것.
