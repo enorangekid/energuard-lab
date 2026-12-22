@@ -104,7 +104,7 @@ const CONTENT_DRAFT_TABLE = "content_drafts";
 const CONTENT_IDEA_REJECTED_TABLE = "content_idea_rejected_keywords";
 const NICHE_DAILY_TABLE = "niche_trend_daily_snapshot";
 const OPENAI_API_KEY = Deno.env.get("OPENAI_API_KEY") || "";
-const OPENAI_MODEL = Deno.env.get("OPENAI_MODEL") || "gpt-4o-mini";
+const OPENAI_MODEL = Deno.env.get("OPENAI_MODEL") || "gpt-6-luna";
 
 function getSupabaseCredentials() {
   const url = Deno.env.get("SUPABASE_URL") || "";
@@ -600,6 +600,8 @@ async function selectSemanticIdeas(items: ContentIdeaCandidate[]): Promise<Seman
     body: JSON.stringify({
       model: OPENAI_MODEL,
       temperature: 0.2,
+
+      reasoning_effort: "none",
       response_format: { type: "json_object" },
       messages: [
         {

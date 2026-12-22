@@ -10,7 +10,7 @@ const corsHeaders = {
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL") || "";
 const SUPABASE_SERVICE_ROLE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") || "";
 const OPENAI_API_KEY = Deno.env.get("OPENAI_API_KEY") || "";
-const OPENAI_MODEL = Deno.env.get("OPENAI_MODEL") || "gpt-4o-mini";
+const OPENAI_MODEL = Deno.env.get("OPENAI_MODEL") || "gpt-6-luna";
 
 type IdeaPayload = {
   id?: string;
@@ -287,6 +287,8 @@ async function generateDraft(idea: Required<IdeaPayload>): Promise<DraftResult> 
     body: JSON.stringify({
       model: OPENAI_MODEL,
       temperature: 0.45,
+
+      reasoning_effort: "none",
       response_format: { type: "json_object" },
       messages: [
         {
@@ -319,6 +321,8 @@ async function generateYoutubeDraft(idea: Required<IdeaPayload>): Promise<Youtub
     body: JSON.stringify({
       model: OPENAI_MODEL,
       temperature: 0.42,
+
+      reasoning_effort: "none",
       response_format: { type: "json_object" },
       messages: [
         {

@@ -1006,7 +1006,7 @@ async function fetchPostContentAnalysis(blogId: string, logNo: string): Promise<
    호출이라 자동 새로고침에는 절대 얹지 않고, 프론트의 수동 버튼에서만 호출된다. */
 async function fetchPostAiJudgment(title: string, bodyText: string, siblingTitles: string[]): Promise<PostAiJudgment> {
   const apiKey = env("OPENAI_API_KEY");
-  const model = env("OPENAI_MODEL") || "gpt-4o-mini";
+  const model = env("OPENAI_MODEL") || "gpt-6-luna";
   if (!apiKey) throw new Error("OPENAI_API_KEY Supabase Secret이 필요합니다.");
 
   const prompt = `다음은 네이버 블로그 포스팅이다. 생성형 AI 답변엔진(챗GPT/네이버 큐 등)이 이 글을 인용할 가능성을 판정하는 6가지 항목에 대해 각각 true/false로 답하라.
@@ -1040,6 +1040,8 @@ ${bodyText.slice(0, 6000)}
     body: JSON.stringify({
       model,
       temperature: 0.2,
+
+      reasoning_effort: "none",
       response_format: { type: "json_object" },
       messages: [
         {
