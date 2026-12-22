@@ -206,8 +206,8 @@
    - 상단광고/광고주 수 타일(`#adMetrics`) — 이 리포트 실행(`run_id`)에서 이미 로드된
      `state.rows`로 즉시 계산, 추가 조회 없음.
    - "경쟁사 광고 강도" 박스(`#adLeaderCol`, `loadAdBand`) — 같은 (store_name, keyword)로
-     과거 60일치 `shopping_search_snapshots`를 별도 조회해서 몰별 최근 30일 vs 이전 30일
-     노출횟수 비교 + 급증/유지/급감 추세.
+     `shopping_search_snapshots`를 별도 조회해서 몰별 노출횟수를 보여 준다. 스냅샷은 5일만
+     보관하므로(`cleanupOldSnapshots`, 2026-12-22에 8일 → 5일) 5일치이고 추세 비교는 없다.
 2. **`keyword-insight-panel.js`(네이버 가격비교 페이지 자체에 뜨는 실시간 오버레이 패널)** —
    "검색어 데이터" 박스에 "광고 압박도: N개(광고주 M곳) [배지]" 행 하나 추가. 지금 로딩된
    화면(`__NEXT_DATA__`) 기준으로 즉시 계산하며(스크롤로 더 불러오면 값이 늘어남), DB 조회는

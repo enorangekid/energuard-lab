@@ -1798,7 +1798,7 @@ async function runNplusStoreCollection(config) {
 // 이틀치 47,476행) 8초 안에 못 끝내고 57014로 실패했다. cleanup_old_shopping_search_snapshots
 // RPC(supabase/sql/cleanup_shopping_search_snapshots_batched.sql)가 5,000행씩 끊어 지우므로,
 // 반환된 삭제 행 수가 0이 될 때까지 반복 호출한다.
-async function cleanupOldSnapshots(retentionDays = 8) {
+async function cleanupOldSnapshots(retentionDays = 5) {
   const cutoff = kstDateDaysAgo(retentionDays);
   for (;;) {
     const response = await fetch(

@@ -468,72 +468,51 @@ function sellersHtml(sellers) {
 /* ── 광고 압박도 / 경쟁사 광고 강도 ──
    순위 계산할 땐 걸러내고 버리던 is_ad=true 행(이 실행에서 이미 수집해둔 state.rows에도,
    과거 실행분에도 shopping_search_snapshots에 그대로 쌓여있다)을 읽어서 만든다. 압박도(이
-   실행/키워드 기준)는 이미 로드된 state.rows로 즉시 계산되고, 경쟁사 강도(30일 추세)만
-   과거분까지 봐야 해서 별도 조회가 필요하다. */
+   실행/키워드 기준)는 이미 로드된 state.rows로 즉시 계산되고, 경쟁사 강도만 지난 수집분까지
+   봐야 해서 별도 조회한다. 스냅샷은 5일만 보관하므로(cleanupOldSnapshots) 5일치 노출횟수다. */
 function adPressureBadge(adCount) {
   if (adCount >= 3) return { text: "높음", cls: "bad" };
   if (adCount >= 1) return { text: "보통", cls: "mid" };
   return { text: "낮음", cls: "good" };
 }
 
-function adTrendLabel(recent, prior) {
-  if (!recent && !prior) return { text: "-", cls: "flat" };
-  if (!prior) return { text: "신규", cls: "up" };
-  const ratio = recent / prior;
-  if (ratio >= 1.5) return { text: "급증", cls: "up" };
-  if (ratio <= 0.5) return { text: "급감", cls: "down" };
-  return { text: "유지", cls: "flat" };
-}
-
 function adAdvertisersHtml(list) {
   const body = !list || !list.length
-    ? `<div class="empty">최근 30일 안에 잡힌 광고가 없습니다.</div>`
+    ? `<div class="empty">최근 5일 안에 잡힌 광고가 없습니다.</div>`
     : `
       <div class="sellers">
         ${list.slice(0, 8).map((row, i) => `
           <div class="seller-row">
             <span class="seller-rank">${i + 1}</span>
             <span class="seller-name">${escapeHtml(row.mall)}</span>
-            <span class="ad-trend-label ${row.trend.cls}">${row.trend.text}</span>
-            <span class="seller-bar-wrap"><span class="seller-bar" style="width:${Math.round((row.recent / (list[0].recent || 1)) * 100)}%"></span></span>
+            <span class="seller-share">${number.format(row.count)}회</span>
+            <span class="seller-bar-wrap"><span class="seller-bar" style="width:${Math.round((row.count / (list[0].count || 1)) * 100)}%"></span></span>
           </div>`).join("")}
       </div>`;
-  return `<div class="side-box"><div class="side-box-title">경쟁사 광고 강도<span style="font-weight:600;color:#98a2b3;">최근 30일 노출횟수</span></div>${body}</div>`;
+  return `<div class="side-box"><div class="side-box-title">경쟁사 광고 강도<span style="font-weight:600;color:#98a2b3;">최근 5일 노출횟수</span></div>${body}</div>`;
 }
 
 async function fetchAdLeaderboard(storeName, keyword) {
   if (!storeName || !keyword) return [];
   const headers = await getAuthenticatedHeaders();
-  const since = new Date();
-  since.setDate(since.getDate() - 60);
-  const sinceDate = since.toISOString().slice(0, 10);
   const query = new URLSearchParams({
     select: "mall_name,collected_date",
     store_name: `eq.${storeName}`,
     keyword: `eq.${keyword}`,
     is_ad: "eq.true",
-    collected_date: `gte.${sinceDate}`,
     limit: "5000",
   });
   const response = await fetch(`${SUPABASE_URL}/rest/v1/shopping_search_snapshots?${query}`, { headers });
   if (!response.ok) return [];
   const rows = await response.json();
 
-  const now = new Date();
-  const cutoff30 = new Date(now); cutoff30.setDate(cutoff30.getDate() - 30);
-  const counts = new Map(); // mall -> { recent, prior }
+  const counts = new Map(); // mall -> 노출 횟수
   rows.forEach((row) => {
-    if (!row.mall_name) return;
-    const d = new Date(row.collected_date + "T00:00:00+09:00");
-    const bucket = counts.get(row.mall_name) || { recent: 0, prior: 0 };
-    if (d >= cutoff30) bucket.recent += 1;
-    else bucket.prior += 1;
-    counts.set(row.mall_name, bucket);
+    if (row.mall_name) counts.set(row.mall_name, (counts.get(row.mall_name) || 0) + 1);
   });
   return [...counts.entries()]
-    .map(([mall, c]) => ({ mall, ...c, trend: adTrendLabel(c.recent, c.prior) }))
-    .filter((row) => row.recent > 0 || row.prior > 0)
-    .sort((a, b) => b.recent - a.recent);
+    .map(([mall, count]) => ({ mall, count }))
+    .sort((a, b) => b.count - a.count);
 }
 
 let adLeaderRenderToken = 0;
