@@ -18,6 +18,9 @@ function json(payload: unknown, status = 200) {
 type ChatPart = { text?: string }
 type ChatMessage = { role?: string; parts?: ChatPart[] }
 
+const REPORT_OPENAI_MODEL = 'gpt-6-luna'
+const reportInstruction = (koreaTime: string) => `너는 에너가드컴퍼니의 매출·광고 보고서 분석가야. 제공된 데이터만 사용해 실제 실적과 증감액, 집계 기준을 구분하고 인과관계를 단정하지 마. 요청된 JSON 형식으로만 최종 분석을 출력해. 오늘 날짜와 시간은 ${koreaTime}이야.`
+
 function normalizeChatHistory(value: unknown, reportMode = false): ChatMessage[] {
   if (!Array.isArray(value)) throw new Error('대화 내용이 올바르지 않습니다.')
 
@@ -86,7 +89,7 @@ serve(async (req) => {
         systemInstruction: {
           parts: [{
             text: reportMode
-              ? `너는 에너가드컴퍼니의 매출·광고 보고서 분석가야. 제공된 데이터만 사용해 실제 실적과 증감액, 집계 기준을 구분하고 인과관계를 단정하지 마. 요청된 JSON 형식으로만 최종 분석을 출력해. 오늘 날짜와 시간은 ${koreaTime}이야.`
+              ? reportInstruction(koreaTime)
               : searchFellBack
               ? `너는 '에너가드컴퍼니'의 만능 AI 비서야. 오늘 날짜와 시간은 ${koreaTime}이야. 지금은 실시간 검색을 쓸 수 없는 상태야. 알고 있는 범위에서 바로 답하고, 최신 경기 결과·순위·시세처럼 검색이 필요한 수치는 추측하지 말고 확인하지 못했다고 말해. "잠시 찾아보겠습니다" 같은 지연성 멘트는 쓰지 마.`
               : withSearch
@@ -112,6 +115,47 @@ serve(async (req) => {
     const failures: string[] = []
     let failStatus = 502
     let lastModel = attempts[0].model
+
+    // 보고서는 gpt-6-luna를 먼저 쓴다(2026-12-23 비교: 9초, 코드 계산값과 어긋남 없음).
+    // 실패하거나 잔액이 없으면(충전금 만료 2027-05-01) 아래 Gemini로 넘어간다. 채팅창은 Gemini만 쓴다.
+    const openAiKey = reportMode ? Deno.env.get('OPENAI_API_KEY') : ''
+    if (openAiKey) {
+      try {
+        const response = await fetch('https://api.openai.com/v1/chat/completions', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${openAiKey}` },
+          signal: AbortSignal.timeout(45000),
+          body: JSON.stringify({
+            model: REPORT_OPENAI_MODEL,
+            reasoning_effort: 'none',
+            response_format: { type: 'json_object' },
+            max_completion_tokens: 16384,
+            messages: [
+              { role: 'system', content: reportInstruction(koreaTime) },
+              { role: 'user', content: normalizedHistory[0].parts![0].text },
+            ],
+          }),
+        })
+        const data = await response.json()
+        const choice = data?.choices?.[0]
+        if (response.ok && choice?.finish_reason === 'stop' && choice.message?.content) {
+          return json({
+            candidates: [{ finishReason: 'STOP', content: { parts: [{ text: choice.message.content }] } }],
+            reportModel: REPORT_OPENAI_MODEL,
+            reportThinking: 'none',
+            reportElapsedMs: Date.now() - startedAt,
+            reportInput: { complete: true, characters: normalizedHistory[0].parts![0].text!.length },
+          })
+        }
+        failures.push(`${REPORT_OPENAI_MODEL}: ${response.ok ? `응답 미완성(${choice?.finish_reason || '없음'})` : `요청 실패(${response.status})`}`)
+      } catch (error) {
+        const timedOut = error instanceof DOMException && (error.name === 'TimeoutError' || error.name === 'AbortError')
+        failures.push(`${REPORT_OPENAI_MODEL}: ${timedOut ? '45초 안에 응답 없음' : '연결 실패'}`)
+      }
+      // 브라우저가 140초까지만 기다리므로, 앞에서 쓴 시간만큼 Gemini 대기 시간을 줄인다.
+      attempts.forEach(attempt => { attempt.timeoutMs = 90000 })
+    }
+    const openAiFailures = failures.length
     for (let i = 0; i < attempts.length; i++) {
       const attempt = attempts[i]
       lastModel = attempt.model
@@ -138,7 +182,7 @@ serve(async (req) => {
                 reportModel: attempt.model,
                 reportThinking: attempt.label,
                 reportElapsedMs: elapsedMs,
-                ...(i > 0 ? { reportFallback: failures.join(' / ') } : {}),
+                ...(i > 0 || openAiFailures ? { reportFallback: failures.join(' / ') } : {}),
                 reportInput: { complete: true, characters: normalizedHistory[0].parts![0].text!.length },
               }
             : data)

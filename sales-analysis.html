@@ -5945,7 +5945,7 @@ function reportCheckSentence(sentence, facts, metricDefs) {
 
     const better = metrics.defs.length === 1 ? metrics.defs[0].better : null;
     const aiDir = reportClauseDirection(clause, better);
-    const percents = [...clause.matchAll(/(\d+(?:\.\d+)?)\s*%/g)].map(m => Number(m[1]));
+    const percents = [...clause.matchAll(/(\d[\d,]*(?:\.\d+)?)\s*%/g)].map(m => Number(m[1].replace(/,/g, "")));
     if (!aiDir && !percents.length) return;
 
     bases.forEach(basis => {
@@ -6594,6 +6594,9 @@ async function naverReportFetchPeriod(dateFrom, dateTo, label) {
   const ad = naverReportSumAdItems(adItems);
   const adByType = naverReportGroupAdByType(adItems);
   const channels = naverReportBuildChannelRows(stat.visitPaths);
+  // 방문수는 상품 파일이 아니라 방문수 보고서(유입경로 전체) 합계를 쓴다(화면 상단 카드와 같은 기준).
+  // 2026-09까지의 상품 파일은 팔리지 않은 상품의 방문이 거의 빠져 있어 작년 비교가 거꾸로 나온다.
+  sales.visits = channels.totals.visits;
   // naverStatSummary의 고객 스냅샷은 월 단위로만 저장되는데, comparePeriodRanges가 계산하는
   // "전기간"은 날짜 수만 맞춘 범위(예: 2026-08-02~08-31)라 정확한 월 경계와 어긋날 때가 많다.
   // 요청한 기간과 정확히 안 맞으면 서버가 "가장 최근 걸로 대신" 돌려주는데, 그걸 그대로
@@ -6692,7 +6695,10 @@ function naverReportBuildAnalysis(cur, prev, year) {
   const curChannels = cur.channels.rows;
   const channelPrev = cur.channels.totals.visits && prev.channels.totals.visits ? reportMovers(curChannels, prev.channels.rows, r => r.name, r => r.name, r => r.visits, 2) : noMovers();
   const channelYear = cur.channels.totals.visits && year.channels.totals.visits ? reportMovers(curChannels, year.channels.rows, r => r.name, r => r.name, r => r.visits, 2) : noMovers();
-  const searchPrev = cur.searchTerms.length && prev.searchTerms.length ? reportMovers(cur.searchTerms, prev.searchTerms, r => r.term, r => r.term, r => r.visits, 2) : noMovers();
+  // 검색어 파일은 2026-11부터 판매 없는 검색어까지 담겨, 그 전후 기간끼리는 증감을 비교할 수 없다.
+  const searchFormat = period => (period.dateFrom >= "2026-11-01" ? "new" : period.dateTo < "2026-11-01" ? "old" : "mixed");
+  const searchComparable = searchFormat(cur) !== "mixed" && searchFormat(cur) === searchFormat(prev);
+  const searchPrev = searchComparable && cur.searchTerms.length && prev.searchTerms.length ? reportMovers(cur.searchTerms, prev.searchTerms, r => r.term, r => r.term, r => r.visits, 2) : noMovers();
   const adPrev = cur.adByType.length && prev.adByType.length ? reportMovers(cur.adByType, prev.adByType, r => r.type, r => r.type, r => r.purchaseSales, 2) : noMovers();
   const salesMomentum = reportPeriodMomentum(cur.daily, row => row.salesNet);
   const momentumNote = reportMomentumNote(cur, row => row.salesNet);
@@ -6737,7 +6743,10 @@ function naverReportBuildAnalysis(cur, prev, year) {
     },
     products: { vsPrevious: productPrev, vsLastYear: productYear },
     channels: { vsPrevious: channelPrev, vsLastYear: channelYear },
-    searchTerms: { vsPrevious: searchPrev, lowQuality: lowQualitySearchTerms, highQuality: highQualitySearchTerms },
+    searchTerms: {
+      vsPrevious: searchPrev, lowQuality: lowQualitySearchTerms, highQuality: highQualitySearchTerms,
+      ...(searchComparable ? {} : { 비교불가: "검색어 수집 양식이 2026-11에 바뀌어 전기간 대비 검색어 증감은 비교하지 않음. 검색어 증가·감소를 쓰지 말 것." }),
+    },
     advertising: { vsPreviousByType: adPrev },
     customers: {
       topGenderAge: cur.customer.genderAge.slice().sort((a, b) => (Number(b.salesTotal) || 0) - (Number(a.salesTotal) || 0)).slice(0, 3),
@@ -7015,7 +7024,7 @@ async function naverReportBuildWorkbook(cur, prev, year, ai) {
     ["총매출(원)", cur.sales.salesTotal, prev.sales.salesTotal, year.sales.salesTotal, "#,##0", "naver_product_daily 합계(전체 행)"],
     ["순매출(원, 환불차감)", cur.sales.salesNet, prev.sales.salesNet, year.sales.salesNet, "#,##0", ""],
     ["결제건수(건)", cur.sales.payCount, prev.sales.payCount, year.sales.payCount, "#,##0", ""],
-    ["방문수(회)", cur.sales.visits, prev.sales.visits, year.sales.visits, "#,##0", "상품일별 리포트 기준"],
+    ["방문수(회)", cur.sales.visits, prev.sales.visits, year.sales.visits, "#,##0", "방문수 보고서(유입경로 전체) 기준"],
     ["구매전환율", convCur, convPrev, convYear, "0.00%", "결제건수 ÷ 방문수", { derived: true }],
     ["객단가(원)", aovCur, aovPrev, aovYear, "#,##0", "총매출 ÷ 결제건수", { derived: true }],
   ]);
@@ -7087,8 +7096,10 @@ async function naverReportBuildWorkbook(cur, prev, year, ai) {
     naverReportDataCell(d, dr, 2, Number(row.salesTotal) || 0, { numFmt: "#,##0" });
     naverReportDataCell(d, dr, 3, Number(row.salesNet) || 0, { numFmt: "#,##0" });
     naverReportDataCell(d, dr, 4, Number(row.payCount) || 0, { numFmt: "#,##0" });
-    naverReportDataCell(d, dr, 5, Number(row.visits) || 0, { numFmt: "#,##0" });
-    const conv = Number(row.visits) ? Number(row.payCount) / Number(row.visits) : 0;
+    // 일별 방문수는 상품 파일 값이라, 방문이 빠져 있던 2026-09까지는 비워 둔다.
+    const hasVisits = String(row.date) >= "2026-10-01";
+    naverReportDataCell(d, dr, 5, hasVisits ? Number(row.visits) || 0 : "-", { numFmt: "#,##0" });
+    const conv = hasVisits && Number(row.visits) ? Number(row.payCount) / Number(row.visits) : hasVisits ? 0 : "-";
     naverReportDataCell(d, dr, 6, conv, { numFmt: "0.0%" });
     dr += 1;
   });
