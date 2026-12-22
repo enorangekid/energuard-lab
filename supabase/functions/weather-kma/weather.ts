@@ -28,6 +28,21 @@ export function lastYearRange(range: Range): Range {
   return { from: lastYear(range.from), to: lastYear(range.to) };
 }
 
+// 주차는 월~일이고, 목요일이 조회 기간에 드는 주를 그 기간의 주로 본다. 아직 안 끝난 주는
+// latest까지만 자른다. 작년은 요일이 맞도록 52주(364일) 전과 비교한다.
+export function weeksFor(from: string, to: string, latest: string, maxWeeks = 106) {
+  const day = new Date(`${from}T00:00:00Z`).getUTCDay();
+  let monday = addDays(from, -((day + 6) % 7));
+  const weeks: { from: string; to: string; lyFrom: string; lyTo: string }[] = [];
+  for (; addDays(monday, 3) <= to && monday <= latest; monday = addDays(monday, 7)) {
+    if (addDays(monday, 3) < from) continue;
+    const sunday = addDays(monday, 6);
+    const end = sunday > latest ? latest : sunday;
+    weeks.push({ from: monday, to: end, lyFrom: addDays(monday, -364), lyTo: addDays(end, -364) });
+  }
+  return weeks.slice(-maxWeeks);
+}
+
 // 평년은 실제 자료가 있는 날짜와 같은 월일만 평균 내서 비교 조건을 맞춘다.
 export function averageFor(range: Range, temps: Map<string, number>, normals: Map<string, number>) {
   let sum = 0;

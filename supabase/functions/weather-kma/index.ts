@@ -1,7 +1,8 @@
 // 매출분석의 기온 참고 지표. 기상청 ASOS 일자료(공공데이터포털)로 서울의 기간 평균기온을 내고,
-// 작년 같은 기간과 평년(1991~2020년 같은 월일)을 함께 돌려준다. 인증키는 KMA_SERVICE_KEY.
+// 작년 같은 기간과 평년(1991~2020년 같은 월일, normals.ts), 주차별 값을 함께 돌려준다. 인증키는 KMA_SERVICE_KEY.
 import { authorizeRequest, RequestAuthError } from "../_shared/authorize-request.ts";
-import { addDays, averageFor, clampRange, lastYearRange, type Range } from "./weather.ts";
+import { addDays, averageFor, clampRange, lastYearRange, weeksFor, type Range } from "./weather.ts";
+import { SEOUL_NORMALS } from "./normals.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -13,6 +14,7 @@ const API_URL = "https://apis.data.go.kr/1360000/AsosDalyInfoService/getWthrData
 const STATION = { id: "108", name: "서울" };
 const PAGE_SIZE = 999;
 const MAX_DAYS = 800;
+const NORMALS = new Map(Object.entries(SEOUL_NORMALS));
 
 function json(data: unknown, status = 200) {
   return new Response(JSON.stringify(data), {
@@ -76,26 +78,6 @@ async function fetchDaily(range: Range) {
   return temps;
 }
 
-// 평년값은 바뀌지 않으므로 함수 인스턴스가 살아 있는 동안 한 번만 받는다.
-let normalsPromise: Promise<Map<string, number>> | null = null;
-function loadNormals() {
-  normalsPromise ??= fetchDaily({ from: "1991-01-01", to: "2020-12-31" }).then((temps) => {
-    const acc = new Map<string, { sum: number; n: number }>();
-    temps.forEach((value, date) => {
-      const key = date.slice(5);
-      const o = acc.get(key) || { sum: 0, n: 0 };
-      o.sum += value;
-      o.n += 1;
-      acc.set(key, o);
-    });
-    return new Map([...acc].map(([key, o]) => [key, o.sum / o.n]));
-  }).catch((error) => {
-    normalsPromise = null;
-    throw error;
-  });
-  return normalsPromise;
-}
-
 Deno.serve(async (request) => {
   if (request.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
   if (request.method !== "POST") return json({ error: "POST만 지원합니다." }, 405);
@@ -108,10 +90,30 @@ Deno.serve(async (request) => {
     if (!cur) return json({ station: STATION.name, cur: null });
     const prev = clampRange(body.prev?.from, body.prev?.to, yesterday, MAX_DAYS);
     const year = lastYearRange(cur);
-    const ranges = [cur, year, ...(prev ? [prev] : [])];
-    const [normals, ...temps] = await Promise.all([loadNormals().catch(() => new Map<string, number>()), ...ranges.map(fetchDaily)]);
-    const [curStat, yearStat, prevStat] = ranges.map((range, i) => averageFor(range, temps[i], normals));
-    return json({ station: STATION.name, cur: curStat, year: yearStat, prev: prevStat || null });
+    const weeks = weeksFor(body.dateFrom, body.dateTo, yesterday);
+    // 기간과 주차가 함께 들어가는 구간을 올해·작년 한 번씩만 받는다(주차는 기간 앞뒤로 며칠 넘칠 수 있다).
+    const first = weeks[0];
+    const last = weeks[weeks.length - 1];
+    const span = (range: Range, from?: string, to?: string) => ({
+      from: from && from < range.from ? from : range.from,
+      to: to && to > range.to ? to : range.to,
+    });
+    const [curTemps, yearTemps, prevTemps] = await Promise.all([
+      fetchDaily(span(cur, first?.from, last?.to)),
+      fetchDaily(span(year, first?.lyFrom, last?.lyTo)),
+      prev ? fetchDaily(prev) : Promise.resolve(null),
+    ]);
+    return json({
+      station: STATION.name,
+      cur: averageFor(cur, curTemps, NORMALS),
+      year: averageFor(year, yearTemps, NORMALS),
+      prev: prev && prevTemps ? averageFor(prev, prevTemps, NORMALS) : null,
+      weeks: weeks.map((week) => ({
+        ...week,
+        temp: averageFor(week, curTemps, NORMALS),
+        lyTemp: averageFor({ from: week.lyFrom, to: week.lyTo }, yearTemps, NORMALS),
+      })),
+    });
   } catch (error) {
     if (error instanceof RequestAuthError) return json({ error: error.message }, error.status);
     return json({ error: error instanceof Error ? error.message : "기온 자료를 가져오지 못했습니다." }, 500);

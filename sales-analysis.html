@@ -325,8 +325,25 @@
   }
 
   .metric-cmp { display: flex; gap: 6px; margin-top: 8px; flex-wrap: wrap; }
-  .weather-note { font-size: 12px; font-weight: 600; color: #667085; margin: 0 0 8px; text-align: right; }
-  .weather-note:empty { display: none; }
+  /* 요약분석 "기온과 주차별 매출" 카드 */
+  .wx-tiles { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-bottom: 18px; }
+  .wx-tile { border: 1px solid var(--line); border-radius: var(--radius); padding: 14px 16px; display: flex; flex-direction: column; align-items: flex-start; gap: 6px; }
+  .wx-label { font-size: 12px; font-weight: 700; color: #667085; }
+  .wx-value { font-size: 24px; font-weight: 800; }
+  .wx-chip { display: inline-block; font-size: 12px; font-weight: 800; padding: 2px 8px; border-radius: 8px; background: var(--dark-tint); white-space: nowrap; }
+  .wx-chip.cold { color: #1d4ed8; background: #e8efff; }
+  .wx-chip.warm { color: #c2410c; background: #fff0e6; }
+  .wx-chip.up { color: var(--good); background: #e7f6ec; }
+  .wx-chip.down { color: var(--bad); background: #fdecec; }
+  .wx-scroll { overflow: auto; max-height: 460px; }
+  .wx-table { width: 100%; border-collapse: collapse; font-size: 13px; white-space: nowrap; }
+  .wx-table th { position: sticky; top: 0; background: #f7f8fa; font-size: 12px; font-weight: 800; color: #475467; padding: 9px 12px; text-align: right; }
+  .wx-table td { padding: 10px 12px; border-bottom: 1px solid var(--line); text-align: right; font-variant-numeric: tabular-nums; }
+  .wx-table th:first-child, .wx-table td:first-child { text-align: left; }
+  .wx-table th.wx-sales, .wx-table td.wx-sales { border-left: 1px solid var(--line); }
+  .wx-table small { display: block; font-size: 11px; color: #98a2b3; }
+  .wx-foot { margin-top: 10px; font-size: 12px; color: #98a2b3; }
+  @media (max-width: 700px) { .wx-tiles { grid-template-columns: 1fr; } }
   .metric-cmp .cmp {
     display: inline-flex; align-items: center; gap: 2px; font-size: 10.5px; font-weight: 800;
     padding: 1px 6px; border-radius: 8px; background: var(--dark-tint); color: var(--sub); white-space: nowrap;
@@ -621,8 +638,6 @@
       </button>
     </div>
   </header>
-
-  <div id="weatherNote" class="weather-note"></div>
 
   <div class="analysis-filterbar app-filterbar">
     <div class="analysis-store-row">
@@ -3517,6 +3532,7 @@ function coupangSummaryCardHtml() {
     `<div class="summary-mini-card app-card">${titleRow(title, subtitle, rightHtml)}${divider}${body(content)}</div>`;
 
   const cards = [
+    miniCard("기온과 주차별 매출", "서울 평균기온을 작년·평년과 비교하고, 주차별 매출 변화를 함께 봅니다.", `<div id="weatherCardBody"></div>`),
     miniCard("상품군별 실제 매출", "조회 기간의 구매확정 실제 매출(쿠폰 제외)을 전월·전년과 비교합니다.", coupangSummaryCategoryHtml()),
     miniCard("전월·전년 비교", "실제 매출·조회가 크게 늘거나 줄어든 옵션을 확인하세요.", coupangSummaryMoversCardsHtml(), salesMoverPeriodToggleHtml()),
     miniCard("핵심 지표 TOP3", "실제 매출·주문 기준으로 가장 성과가 좋은 옵션을 모아봤어요.", coupangSummaryTop3RowsHtml()),
@@ -3749,6 +3765,7 @@ function renderCoupangSalesPanel() {
     + coupangSettleCardHtml()
     + coupangSalesDetailCardHtml()
     + coupangItemDetailCardHtml();
+  renderWeatherCard();
 
   document.getElementById("coupangSettleFile").addEventListener("change", e => {
     const files = [...(e.target.files || [])];
@@ -4314,6 +4331,7 @@ function naverSummaryCardHtml() {
     `<div class="summary-mini-card app-card">${titleRow(title, subtitle, rightHtml)}${divider}${body(content)}</div>`;
 
   const cards = [
+    miniCard("기온과 주차별 매출", "서울 평균기온을 작년·평년과 비교하고, 주차별 매출 변화를 함께 봅니다.", `<div id="weatherCardBody"></div>`),
     miniCard("상품군별 매출 동향", "조회 기간과 무관하게, 전체 데이터 기간 동안 카테고리별 매출 비중이 어떻게 늘고 줄었는지 확인하세요.", `<div id="categoryTrendChartBody"></div>`),
     miniCard("유입경로 비율", "어떤 경로로 고객이 유입되고 있는지 비율로 한눈에 확인하세요.", visitBar),
     miniCard("전월·전년 비교", "매출·유입이 크게 늘거나 줄어든 상품과 경로를 전월·전년 대비로 확인하세요.", movers, salesMoverPeriodToggleHtml()),
@@ -4664,6 +4682,7 @@ function renderNaverSalesPanel() {
   renderSalesTrendChart("naverSalesTrendBody", trendChart.rows, trendChart.unit);
   ensureCategoryTrendAllLoaded();
   renderCategoryTrendChart("categoryTrendChartBody");
+  renderWeatherCard();
   renderMainNav(false); // "요약분석"이 이미 요약 역할을 하므로 별도 "종합분석"(전체 펼치기) 탭은 만들지 않음
 }
 
@@ -4909,7 +4928,6 @@ function render() {
   if (activeSubtab[activePlatform] === "sales") renderSalesPanel();
   else renderAdsPanel();
   renderMonthQuick(); // 플랫폼/탭이 바뀌면 "채워진 월" 기준도 달라지므로 다시 계산
-  renderWeatherNote();
 }
 
 function currentAdLoadKey() {
@@ -5281,7 +5299,6 @@ async function callAdFn(payload) {
 // ── 기온 참고 지표(서울, 기상청) ─────────────────────────────────────────
 const WEATHER_FN_URL = SUPABASE_URL + "/functions/v1/weather-kma";
 const weatherCache = new Map();
-let weatherNoteKey = "";
 
 async function fetchWeather(dateFrom, dateTo, prev) {
   const key = [dateFrom, dateTo, prev?.from, prev?.to].join("|");
@@ -5316,23 +5333,90 @@ function weatherSummary(data) {
   return `${data.station} 기온(${range}): ${parts.join(" · ")}`;
 }
 
-async function renderWeatherNote() {
-  const box = document.getElementById("weatherNote");
+// 주차 구간의 매출 합. 자료가 없는 날이 있으면 days < total 로 알린다.
+function weatherWeekSales(rows, from, to) {
+  const hit = rows.filter(r => r.date >= from && r.date <= to);
+  return {
+    sum: hit.reduce((s, r) => s + r.value, 0),
+    days: new Set(hit.map(r => r.date)).size,
+    total: Math.round((Date.parse(to) - Date.parse(from)) / 86400000) + 1,
+  };
+}
+
+async function fetchWeatherSales(platform, weeks) {
+  if (!weeks.length) return [];
+  const range = { dateFrom: weeks[0].lyFrom, dateTo: weeks[weeks.length - 1].to };
+  if (platform === "naver") {
+    const data = await callAdFn({ action: "naverDailyOnly", ...range });
+    return (data.daily || []).map(r => ({ date: String(r.date || "").slice(0, 10), value: Number(r.salesNet) || 0 }));
+  }
+  const data = await callAdFn({ action: "coupangSalesSummary", ...range });
+  return (data.items || []).map(r => ({ date: String(r.date || "").slice(0, 10), value: Number(r.sales) || 0 }));
+}
+
+function weatherCardHtml(data, sales, salesLabel) {
+  const cur = data?.cur;
+  if (!cur || cur.avg == null) return `<div class="empty">이 기간의 기온 자료가 없습니다. 기온은 어제까지만 나옵니다.</div>`;
+  const temp = v => v == null ? "-" : `${v.toFixed(1)}℃`;
+  const md = d => d.slice(5).replace("-", ".");
+  const gapChip = (value, base) => {
+    if (value == null || base == null) return "-";
+    const diff = Math.round((value - base) * 10) / 10;
+    if (!diff) return `<span class="wx-chip">같음</span>`;
+    return `<span class="wx-chip ${diff < 0 ? "cold" : "warm"}">${Math.abs(diff).toFixed(1)}℃ ${diff < 0 ? "낮음" : "높음"}</span>`;
+  };
+  const tile = (label, value, sub) => `<div class="wx-tile"><span class="wx-label">${label}</span><span class="wx-value">${temp(value)}</span>${sub}</div>`;
+  const tiles = [
+    tile("이번 기간 평균", cur.avg, `<span class="wx-label">${md(cur.from)}~${md(cur.to)}${cur.days < cur.totalDays ? ` · 자료 ${cur.days}/${cur.totalDays}일` : ""}</span>`),
+    tile("작년 같은 기간", data.year?.avg, `<span class="wx-label">올해가 ${gapChip(cur.avg, data.year?.avg)}</span>`),
+    cur.normal == null ? "" : tile("평년 (1991~2020)", cur.normal, `<span class="wx-label">올해가 ${gapChip(cur.avg, cur.normal)}</span>`),
+  ].join("");
+
+  const hasNormal = (data.weeks || []).some(w => w.temp.normal != null);
+  const rows = (data.weeks || []).map(week => {
+    const thursday = new Date(Date.parse(week.from) + 3 * 86400000);
+    const name = `${thursday.getUTCMonth() + 1}월 ${Math.ceil(thursday.getUTCDate() / 7)}주`;
+    const now = sales ? weatherWeekSales(sales, week.from, week.to) : null;
+    const before = sales ? weatherWeekSales(sales, week.lyFrom, week.lyTo) : null;
+    const salesCell = p => !p || !p.days ? "-" : `${money(p.sum)}${p.days < p.total ? `<small>자료 ${p.days}/${p.total}일</small>` : ""}`;
+    let change = "-";
+    if (now && before && now.days === now.total && before.days === before.total && before.sum) {
+      const rate = (now.sum - before.sum) / before.sum * 100;
+      change = `<span class="wx-chip ${rate >= 0 ? "up" : "down"}">${rate >= 0 ? "▲" : "▼"} ${Math.abs(rate).toFixed(1)}%</span>`;
+    }
+    const ongoing = week.temp.totalDays < 7 ? ` · 진행 중 ${week.temp.totalDays}일` : "";
+    return `<tr><td><b>${name}</b><small>${md(week.from)}~${md(week.to)}${ongoing}</small></td>
+      <td><b>${temp(week.temp.avg)}</b></td><td>${temp(week.lyTemp.avg)}</td><td>${gapChip(week.temp.avg, week.lyTemp.avg)}</td>
+      ${hasNormal ? `<td>${temp(week.temp.normal)}</td>` : ""}
+      <td class="wx-sales"><b>${salesCell(now)}</b></td><td>${salesCell(before)}</td><td>${change}</td></tr>`;
+  }).join("");
+  const table = rows
+    ? `<div class="wx-scroll"><table class="wx-table"><thead><tr>
+        <th>주차</th><th>올해 기온</th><th>작년 기온</th><th>작년 대비</th>${hasNormal ? "<th>평년</th>" : ""}
+        <th class="wx-sales">올해 매출</th><th>작년 매출</th><th>매출 증감</th></tr></thead><tbody>${rows}</tbody></table></div>`
+    : "";
+  return `<div class="wx-tiles">${tiles}</div>${table}
+    <div class="wx-foot">${data.station} 관측 기온 · 매출은 ${salesLabel} · 주차는 월~일이며 작년은 52주 전 같은 요일과 비교합니다. 기온은 참고 지표입니다.</div>`;
+}
+
+async function renderWeatherCard() {
+  const box = () => document.getElementById("weatherCardBody");
   const dateFrom = document.getElementById("dateFrom").value;
   const dateTo = document.getElementById("dateTo").value;
-  const key = dateFrom + "|" + dateTo;
-  if (!box || key === weatherNoteKey) return;
-  weatherNoteKey = key;
-  box.textContent = "";
-  if (!dateFrom || !dateTo) return;
+  if (!box() || !dateFrom || !dateTo) return;
+  const platform = activePlatform;
+  const key = [platform, dateFrom, dateTo].join("|");
+  box().dataset.key = key;
+  box().innerHTML = `<div class="empty">기온 자료를 불러오는 중...</div>`;
+  let html;
   try {
-    const text = weatherSummary(await fetchWeather(dateFrom, dateTo));
-    if (weatherNoteKey === key) box.textContent = text;
+    const data = await fetchWeather(dateFrom, dateTo);
+    const sales = await fetchWeatherSales(platform, data.weeks || []).catch(() => null);
+    html = weatherCardHtml(data, sales, platform === "naver" ? "판매금액(순)" : "판매실적 기준");
   } catch (error) {
-    if (weatherNoteKey !== key) return;
-    weatherNoteKey = ""; // 다음 화면 갱신 때 다시 시도
-    box.textContent = "기온 자료를 불러오지 못했습니다: " + error.message;
+    html = `<div class="empty">기온 자료를 불러오지 못했습니다: ${esc(error.message)}</div>`;
   }
+  if (box()?.dataset.key === key) box().innerHTML = html;
 }
 
 // 저장된 데이터만 읽는다 (네이버 API 호출 없음, 1~2초). 수집은 collectNaverAds()에서 별도로.
