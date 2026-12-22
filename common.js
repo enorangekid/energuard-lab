@@ -1052,7 +1052,8 @@ function finishAiQtyFlow() {
     const extra = Math.max(0, finalCount - Math.ceil(baseCount));
     const round2 = n => (Math.round(n * 100) / 100).toFixed(2);
     answer = [
-      `시공 면적: ${round2(area.areaMm2 / 1_000_000)}㎡ (${area.label})`,
+      // ㎡로 직접 입력했으면 괄호가 같은 값이라 뺀다(가로×세로·평 입력만 괄호에 보여 준다).
+      `시공 면적: ${round2(area.areaMm2 / 1_000_000)}㎡${area.label.endsWith("㎡") ? "" : ` (${area.label})`}`,
       deducts.length ? `차감 면적: ${round2(deductMm2 / 1_000_000)}㎡ (${deducts.map(x => `${qtyLengthText(x.w)} × ${qtyLengthText(x.h)}`).join(", ")})` : "차감 면적: 없음",
       `순 면적: ${round2(netM2)}㎡`,
       `단열재: ${board.label} (1장 ${round2(boardM2)}㎡)`,

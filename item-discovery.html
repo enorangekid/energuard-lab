@@ -1092,7 +1092,15 @@ async function loadRealtimeTrend(slot = "") {
   activeSlot = slot;
   renderRealtimeTrend();
   try {
-    trendData = slot ? await callTrendFn({ action: "realtimeAt", slot }) : await callTrendFn({ action: "realtime" });
+    if (slot) {
+      trendData = await callTrendFn({ action: "realtimeAt", slot });
+    } else {
+      // "실시간"은 가장 최근 수집분 20개와 직전 대비 변동. action "realtime"은 누적 기록을 이어 붙여
+      // 같은 키워드가 반복되고 변동이 전부 '유지'라, 여기서는 최신 시간대를 알아내는 데만 쓴다.
+      const all = await callTrendFn({ action: "realtime" });
+      const latest = (all.slots || [])[0];
+      trendData = latest ? await callTrendFn({ action: "realtimeAt", slot: latest }) : all;
+    }
   } catch (e) {
     trendData = null;
     document.getElementById("trendMeta").textContent = "불러오기 실패: " + String(e.message || e);
