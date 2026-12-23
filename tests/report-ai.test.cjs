@@ -78,6 +78,17 @@ async function run() {
   assert.equal(issuesOf('광고비 790원 증가하여 증분 ROAS 3984%를 기록했습니다. 전달 대비 그렇습니다.'), 0);
   assert.equal(issuesOf('총매출은 전달 대비 감소했습니다.'), 1);
   assert.equal('광고비가 572,492원으로 증가'.split(vm.runInContext('REPORT_CLAUSE_SPLIT', real)).length, 1);
+  // 2026-12 실제 AI 답에서 나온 오탐들: %p, 상품군·주차 증감률, 과거 구간·평균 대비 수치
+  assert.equal(issuesOf('ROAS는 전달 대비 변동 없음(+3.9%p, 상대 +1.0%)입니다.'), 0);
+  assert.equal(issuesOf('ROAS는 전달 대비 40%p 상승했습니다.'), 1);
+  assert.equal(issuesOf('전달 대비 열반사단열재 총매출은 13,390,290원(+25.9%) 증가했습니다.'), 0);
+  assert.equal(issuesOf('전달 대비 11월 2주 총매출은 20.5% 감소했습니다.'), 0);
+  assert.equal(issuesOf('작년 10월에서 11월로의 총매출 변화(+21.9%)를 보면 작년 동기와 같은 방향입니다.'), 0);
+  assert.equal(issuesOf('총매출은 전달보다 85.0% 증가했습니다.'), 0);
+  assert.equal(issuesOf('총매출은 전달보다 25.0% 증가했습니다.'), 1);
+  assert.equal(issuesOf('전달 대비로는 조회 대비 총매출 비율이 하락했습니다.'), 0);
+  const budget =[{ ...insight, finding: '광고비를 예산 증액으로 늘려 광고비가 증가했습니다.' }];
+  assert.equal(real.reportVerifyInsights(budget, facts, [], { budgetNoted: true }).length, 0);
   const server = fs.readFileSync('supabase/functions/gemini-chat/index.ts', 'utf8');
   const start = server.indexOf('type ChatPart');
   const end = server.indexOf('\nserve(', start);

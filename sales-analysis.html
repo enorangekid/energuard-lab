@@ -37,6 +37,18 @@
     font-family: inherit; background: #fff; color: var(--ink);
   }
   .hidden-date-inputs { display: none; }
+  .report-dialog { margin: auto; width: min(460px, calc(100vw - 32px)); border: 1px solid var(--line); border-radius: 10px; padding: 22px; color: var(--ink); box-shadow: 0 20px 50px rgba(5, 7, 11, .25); }
+  .report-dialog::backdrop { background: rgba(5, 7, 11, .45); }
+  .report-dialog h3 { font-size: 16px; font-weight: 800; margin-bottom: 8px; }
+  .report-dialog-ranges { font-size: 12px; color: var(--sub); margin-bottom: 14px; }
+  .report-dialog label { display: block; font-size: 13px; font-weight: 800; margin-bottom: 6px; }
+  .report-dialog label span { color: var(--sub); font-weight: 600; }
+  .report-dialog textarea { width: 100%; border: 1px solid var(--line); border-radius: var(--radius); padding: 9px 10px; font-family: inherit; font-size: 13px; color: var(--ink); resize: vertical; }
+  .report-dialog-help { font-size: 12px; color: var(--sub); margin-top: 6px; }
+  .report-dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+  .report-dialog-actions button { height: 34px; padding: 0 16px; border-radius: var(--radius); font-family: inherit; font-size: 13px; font-weight: 800; cursor: pointer; }
+  .report-dialog-cancel { border: 1px solid var(--line); background: #fff; color: var(--sub); }
+  .report-dialog-ok { border: 1px solid var(--accent); background: var(--accent); color: #fff; }
   .month-quick-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
   .month-quick-year {
     flex-shrink: 0; height: 36px; padding: 0 10px; border: 1.5px solid var(--line); border-radius: var(--radius);
@@ -5398,6 +5410,32 @@ function weatherHolidayBadges(from, to) {
   return badges ? `<span class="wx-holidays">${badges}</span>` : "";
 }
 
+// 주차별 기온·매출·작년 비교 값. 화면 카드와 엑셀 보고서가 같은 계산을 쓴다.
+function weatherWeekRows(data, sales) {
+  return (data?.weeks || []).map(week => {
+    const thursday = new Date(Date.parse(week.from) + 3 * 86400000);
+    const now = sales ? weatherWeekSales(sales, week.from, week.to) : null;
+    const before = sales ? weatherWeekSales(sales, week.lyFrom, week.lyTo) : null;
+    // 두 주 모두 자료가 빠짐없이 있을 때만 증감률(%)을 낸다.
+    const rate = now && before && now.days === now.total && before.days === before.total && before.sum
+      ? (now.sum - before.sum) / before.sum * 100 : null;
+    return { ...week, name: `${thursday.getUTCMonth() + 1}월 ${Math.ceil(thursday.getUTCDate() / 7)}주`, now, before, rate };
+  });
+}
+
+// 그 주의 연휴·공휴일 글. 설·추석이 비교하는 주에만 있으면, 이 주의 해에는 언제였는지 덧붙인다.
+function weatherHolidayText(here, there) {
+  const own = weatherHolidays(here.from, here.to);
+  const names = own.map(h => h.label);
+  const year = here.from.slice(0, 4);
+  const elsewhere = weatherHolidays(there.from, there.to)
+    .filter(h => (h.label === "설날" || h.label === "추석") && !names.includes(h.label))
+    .map(h => weatherHolidays(`${year}-01-01`, `${year}-12-31`).find(x => x.label === h.label))
+    .filter(Boolean)
+    .map(h => `이 주에는 없음(${year}년은 ${h.text})`);
+  return [...own.map(h => h.text), ...elsewhere].join(", ");
+}
+
 function weatherCardHtml(data, sales, salesLabel) {
   const cur = data?.cur;
   if (!cur || cur.avg == null) return `<div class="empty">이 기간의 기온 자료가 없습니다. 기온은 어제까지만 나옵니다.</div>`;
@@ -5417,17 +5455,11 @@ function weatherCardHtml(data, sales, salesLabel) {
   ].join("");
 
   const hasNormal = (data.weeks || []).some(w => w.temp.normal != null);
-  const rows = (data.weeks || []).map(week => {
-    const thursday = new Date(Date.parse(week.from) + 3 * 86400000);
-    const name = `${thursday.getUTCMonth() + 1}월 ${Math.ceil(thursday.getUTCDate() / 7)}주`;
-    const now = sales ? weatherWeekSales(sales, week.from, week.to) : null;
-    const before = sales ? weatherWeekSales(sales, week.lyFrom, week.lyTo) : null;
+  const rows = weatherWeekRows(data, sales).map(week => {
+    const { name, now, before, rate } = week;
     const salesCell = p => !p || !p.days ? "-" : `${money(p.sum)}${p.days < p.total ? `<small>자료 ${p.days}/${p.total}일</small>` : ""}`;
-    let change = "-";
-    if (now && before && now.days === now.total && before.days === before.total && before.sum) {
-      const rate = (now.sum - before.sum) / before.sum * 100;
-      change = `<span class="wx-chip ${rate >= 0 ? "up" : "down"}">${rate >= 0 ? "▲" : "▼"} ${Math.abs(rate).toFixed(1)}%</span>`;
-    }
+    const change = rate == null ? "-"
+      : `<span class="wx-chip ${rate >= 0 ? "up" : "down"}">${rate >= 0 ? "▲" : "▼"} ${Math.abs(rate).toFixed(1)}%</span>`;
     const thisWeek = { from: week.from, to: week.to };
     const lastWeek = { from: week.lyFrom, to: week.lyTo };
     const ongoing = week.temp.totalDays < 7 ? ` · 진행 중 ${week.temp.totalDays}일` : "";
@@ -5845,9 +5877,9 @@ const REPORT_BASIS_PATTERNS = { year: /작년|전년|지난해|동기/, prev: /�
 // 쉼표는 숫자 자릿수 구분(572,492)에서는 자르지 않는다. 숫자 가운데서 잘리면 뒤 조각이 앞 지표의 증감률과 엉뚱하게 비교된다.
 const REPORT_CLAUSE_SPLIT = /지만|으나|반면|면서|하며|으며|이며|했고|이고|였고|하고|인데|는데|[·;/→()]|,(?!\d)|(?<!\d),/;
 // 증분 ROAS·결제자당 매출처럼 AI가 새로 계산한 파생 지표는 합계 사실과 직접 비교할 수 없다(오탐 방지).
-const REPORT_DERIVED_METRIC = /증분|[가-힣]당\s*(?:매출|광고비|비용|결제금액)|기여도|비중/;
+const REPORT_DERIVED_METRIC = /증분|[가-힣]당\s*(?:매출|광고비|비용|결제금액)|기여|비중|비율|대비 ?주문율|12개월|평균보다|평균 대비|[0-9]+월에서 ?[0-9]+월/;
 // 채널·상품·유형 같은 하위 구분을 말하는 문장은 합계 지표 사실과 직접 비교하지 않는다(오탐 방지).
-const REPORT_SEGMENT_WORDS = /채널|유입 ?경로|쇼핑검색|파워링크|스토어 내부|플러스스토어|네이버 검색|직유입|신규|재구매|상품|제품|옵션|키워드|검색어|유형|ADVoost|디스플레이|카테고리|남성|여성|[0-9]+대|그룹|캠페인|영역|지면/i;
+const REPORT_SEGMENT_WORDS = /주차|[0-9]월 ?[1-6]주|째 ?주|열반사|스티로폼|아이소핑크|EPS|XPS|우레탄|열선커터|채널|유입 ?경로|쇼핑검색|파워링크|스토어 내부|플러스스토어|네이버 검색|직유입|신규|재구매|상품|제품|옵션|키워드|검색어|유형|ADVoost|디스플레이|카테고리|남성|여성|[0-9]+대|그룹|캠페인|영역|지면/i;
 
 const REPORT_BUDGET_CLAIM = /증액|예산 ?(?:확대|상향|증가|을 늘|를 늘)|(?:광고비|예산)[을를] ?(?:늘렸|늘린|확대)|집행 ?확대/;
 
@@ -5945,7 +5977,8 @@ function reportCheckSentence(sentence, facts, metricDefs) {
 
     const better = metrics.defs.length === 1 ? metrics.defs[0].better : null;
     const aiDir = reportClauseDirection(clause, better);
-    const percents = [...clause.matchAll(/(\d[\d,]*(?:\.\d+)?)\s*%/g)].map(m => Number(m[1].replace(/,/g, "")));
+    // "%p"(비율의 차이)는 "%"(증감률)와 다른 값이라 따로 읽는다.
+    const percents = [...clause.matchAll(/(\d[\d,]*(?:\.\d+)?)\s*%(p?)/g)].map(m => ({ value: Number(m[1].replace(/,/g, "")), pp: !!m[2] }));
     if (!aiDir && !percents.length) return;
 
     bases.forEach(basis => {
@@ -5969,12 +6002,15 @@ function reportCheckSentence(sentence, facts, metricDefs) {
       }
       if (percents.length === 1 && metrics.defs.length === 1) {
         const f = candidates[0];
-        if (f.direction === "na") return;
-        const allowed = [Math.abs(f.rate)];
-        if (f.kind === "rate") allowed.push(Math.abs(f.diffPp), f.cur, f.base);
-        const value = percents[0];
-        if (!allowed.some(a => Math.abs(a - value) <= Math.max(0.15, a * 0.01))) {
-          problems.push(`${names}: ${label} 대비 증감률은 ${f.rate >= 0 ? "+" : ""}${f.rate.toFixed(1)}%인데 본문 수치는 ${value}% — "${clause}"`);
+        const { value, pp } = percents[0];
+        if (f.direction === "na" || (pp && f.kind !== "rate")) return;
+        const allowed = pp ? [Math.abs(f.diffPp)] : [Math.abs(f.rate)];
+        if (!pp && f.kind === "rate") allowed.push(Math.abs(f.diffPp), f.cur, f.base);
+        // ROAS 처럼 소수점 없이 적는 %p 는 반올림 차이(0.5)까지 허용한다.
+        if (!allowed.some(a => Math.abs(a - value) <= Math.max(pp && Number.isInteger(value) ? 0.5 : 0.15, a * 0.01))) {
+          problems.push(pp
+            ? `${names}: ${label} 대비 차이는 ${f.diffPp >= 0 ? "+" : ""}${f.diffPp.toFixed(2)}%p인데 본문 수치는 ${value}%p — "${clause}"`
+            : `${names}: ${label} 대비 증감률은 ${f.rate >= 0 ? "+" : ""}${f.rate.toFixed(1)}%인데 본문 수치는 ${value}% — "${clause}"`);
         }
       }
     });
@@ -5982,7 +6018,7 @@ function reportCheckSentence(sentence, facts, metricDefs) {
   return problems;
 }
 
-function reportVerifyInsights(insights, facts, customerAmounts = []) {
+function reportVerifyInsights(insights, facts, customerAmounts = [], { budgetNoted = false } = {}) {
   const seen = new Set();
   const metricDefs = facts.filter(f => { if (seen.has(f.metric)) return false; seen.add(f.metric); return true; });
   const issues = [];
@@ -6004,7 +6040,7 @@ function reportVerifyInsights(insights, facts, customerAmounts = []) {
     [item.title, item.finding, item.meaning].forEach(text => {
       String(text || "").split(/\n|[!?]|\.(?!\d)/).map(s => s.trim()).filter(Boolean).forEach(sentence => {
         // "예산 확대보다는 …" 처럼 증액을 부정·배제하는 문장은 단정이 아니다.
-        if (REPORT_BUDGET_CLAIM.test(sentence) && !/보다는|보다\s|아니라|아닌|않|없|단정|가정|확인되지|알 수 없/.test(sentence)) {
+        if (!budgetNoted && REPORT_BUDGET_CLAIM.test(sentence) && !/보다는|보다\s|아니라|아닌|않|없|단정|가정|확인되지|알 수 없/.test(sentence)) {
           const message = `광고비 증가를 예산 증액으로 단정함(CPC 경매 구조라 노출·클릭률·CPC 변화로도 늘어남) — "${sentence.slice(0, 60)}"`;
           if (!issues.some(i => i.index === index && i.message === message)) issues.push({ index, message });
         }
@@ -6023,7 +6059,9 @@ function reportVerifyInsights(insights, facts, customerAmounts = []) {
 
 // AI 호출 → 파싱 → 사실 대조. 어긋나는 문장이 있으면 지적 사항을 붙여 한 번 다시 요청하고,
 // 그래도 남으면 해당 인사이트에 verify 주석으로 남겨 보고서에 표시한다.
-async function reportRequestInsights(prompt, facts, customerAmounts = []) {
+async function reportRequestInsights(prompt, facts, customerAmounts = [], memo = "") {
+  // 담당자 메모에 예산 이야기가 있으면 '예산 증액' 서술은 근거가 있는 것이라 지적하지 않는다.
+  const checkOptions = { budgetNoted: /예산/.test(memo) };
   prompt += `\n\n[보고서 해석 품질 규칙]
 - current(이번 기간) 값은 실적, delta(증감) 값은 차이 금액이다. '매출 X원을 기록'에는 실제 실적만 쓰고 차이는 'Y원 증가/감소'로 따로 쓸 것. 신규·재구매 고객 매출 검증 자료: ${JSON.stringify(customerAmounts)}
 - 방문수는 고유한 신규 고객 수가 아니다. 전체 전환율과 신규 고객 결제자 비율은 분모가 달라 직접 비교해 '전략 성공'으로 해석하지 말 것.
@@ -6058,14 +6096,14 @@ async function reportRequestInsights(prompt, facts, customerAmounts = []) {
     return reportNormalizeInsights(parsed.insights);
   };
   let insights = await ask(prompt);
-  let issues = reportVerifyInsights(insights, facts, customerAmounts);
+  let issues = reportVerifyInsights(insights, facts, customerAmounts, checkOptions);
   let retried = false;
   if (issues.length) {
     retried = true;
     const feedback = issues.map(i => `- ${i.message}`).join("\n");
     try {
       const retry = await ask(`${prompt}\n\n[검증 실패 — 직전 답변에서 확정증감과 어긋난 서술이 발견됐다. 아래 지적을 모두 바로잡아 같은 JSON 형식으로 전체를 다시 작성할 것]\n${feedback}`);
-      const retryIssues = reportVerifyInsights(retry, facts, customerAmounts);
+      const retryIssues = reportVerifyInsights(retry, facts, customerAmounts, checkOptions);
       if (retryIssues.length < issues.length) { insights = retry; issues = retryIssues; }
     } catch (_) { /* 재시도 실패 시 첫 답변을 검증 주석과 함께 사용 */ }
   }
@@ -6232,6 +6270,10 @@ function reportDataNotes(platform, cur, prev, year) {
     if (!cur.customer.period || !prev.customer.period || !year.customer.period) {
       notes.push("신규·재구매 고객 통계는 월 단위 스냅샷이라 기간이 정확히 일치할 때만 사용합니다. 일치하지 않는 기간은 비교에서 제외됩니다.");
     }
+  } else {
+    notes.push("판매액은 판매실적(결제 기준, 쿠폰 빼기 전)이고 실제 매출은 매출내역(구매확정 기준, 판매액 - 판매자 쿠폰)이라 날짜를 나누는 기준이 다릅니다. 상품·일별·주차별·증감원인은 판매액 기준입니다.");
+    const missing = [["이번 기간", cur], ["전기간", prev], ["작년 동기", year]].filter(([, p]) => !p.settle).map(([label]) => label);
+    if (missing.length) notes.push(`${missing.join("·")}의 구매확정 자료가 없거나 일부뿐이라 실제 매출을 비워 두고 비교하지 않았습니다.${cur.settleError ? ` (${cur.settleError})` : ""}`);
   }
   return notes;
 }
@@ -6244,7 +6286,7 @@ async function reportFetchSeasonality(platform, cur, year) {
     let rows;
     if (platform === "naver") {
       const data = await callAdFn({ action: "naverDailyOnly", dateFrom: start, dateTo: cur.dateTo });
-      rows = (data.daily || []).map(r => ({ date: String(r.date || "").slice(0, 10), value: Number(r.salesTotal) || 0 }));
+      rows = (data.daily || []).map(r => ({ date: String(r.date || "").slice(0, 10), value: Number(r.salesNet) || 0 }));
     } else {
       const data = await callAdFn({ action: "coupangSalesSummary", dateFrom: start, dateTo: cur.dateTo });
       rows = (data.items || []).map(r => ({ date: String(r.date || "").slice(0, 10), value: Number(r.sales) || 0 }));
@@ -6300,7 +6342,7 @@ function reportAttachCalendar(periods, valueFn) {
 async function reportBuildContext(platform, cur, prev, year) {
   const money = v => `${Math.round(v).toLocaleString("ko-KR")}원`;
   const seasonality = await reportFetchSeasonality(platform, cur, year);
-  const salesLabel = platform === "naver" ? "총매출" : "매출";
+  const salesLabel = platform === "naver" ? "순매출" : "판매액";
   const lines = [];
   [["이번 기간", cur], ["전기간", prev], ["작년 동기", year]].forEach(([label, p]) => {
     lines.push({ label: `달력 · ${label}`, text: `${p.dateFrom}~${p.dateTo}: ${p.calendar.summary}` });
@@ -6337,6 +6379,7 @@ async function reportBuildContext(platform, cur, prev, year) {
   // 기온은 참고 지표라서 못 가져와도 보고서는 그대로 만든다.
   let weather = "";
   let weatherPrompt = null;
+  let weeks = [];
   try {
     const data = await fetchWeather(cur.dateFrom, cur.dateTo, { from: prev.dateFrom, to: prev.dateTo });
     weather = weatherSummary(data);
@@ -6344,10 +6387,25 @@ async function reportBuildContext(platform, cur, prev, year) {
       if (data.prev?.avg != null) weather += ` · 전기간 ${data.prev.avg.toFixed(1)}℃`;
       weatherPrompt = weather;
     }
+    // 주차별 매출은 못 가져와도 기온·연휴만으로 표를 만든다.
+    const sales = await fetchWeatherSales(platform, data.weeks || []).catch(() => null);
+    weeks = weatherWeekRows(data, sales);
   } catch (_) {}
+  const temp = v => (v == null ? "-" : `${v.toFixed(1)}℃`);
+  // AI 입력은 줄 하나에 한 주. 조회 기간이 길면 최근 14주만 넘긴다(시트에는 전부 싣는다).
+  const weekLines = weeks.slice(-14).map(w => {
+    const full = p => p && p.days === p.total;
+    const sales = w.now?.days
+      ? `${salesLabel} ${money(w.now.sum)}${full(w.now) ? "" : `(자료 ${w.now.days}/${w.now.total}일)`}, 작년 ${w.before?.days ? money(w.before.sum) : "자료 없음"}${w.rate == null ? "" : ` (${w.rate >= 0 ? "+" : ""}${w.rate.toFixed(1)}%)`}`
+      : "매출 자료 없음";
+    const here = { from: w.from, to: w.to };
+    const last = { from: w.lyFrom, to: w.lyTo };
+    return `${w.name}(${w.from.slice(5)}~${w.to.slice(5)}): 기온 ${temp(w.temp.avg)}(작년 ${temp(w.lyTemp.avg)}), ${sales}, 연휴·공휴일 올해 ${weatherHolidayText(here, last) || "없음"} / 작년 ${weatherHolidayText(last, here) || "없음"}`;
+  });
   return {
-    lines, notes, seasonality, weather,
+    lines, notes, seasonality, weather, weeks, salesLabel,
     prompt: {
+      주차별: weekLines,
       기온: weatherPrompt || "데이터 없음",
       달력: Object.fromEntries([["이번기간", cur], ["전기간", prev], ["작년동기", year]].map(([k, p]) => [k, p.calendar.summary])),
       명절: festival,
@@ -6468,12 +6526,14 @@ function reportBuildDecomposition(platform, cur, prev, year) {
   const naver = platform === "naver";
   const lines = [];
   const prompt = { 매출요인: [], 광고비요인: [], 상품군: [], 상품구성: [], 광고유형_증분효율: [], 신규고객요인: [], 표본주의: [] };
+  // tables 는 "증감원인" 시트용 — 문장(lines)과 같은 값을 칸으로 나눠 담는다.
+  const tables = { sales: [], adCost: [], families: [], lifecycle: [] };
   const bases = [["전기간", prev], ["작년 동기", year]];
 
-  const salesOf = p => (naver ? p.sales.salesTotal : p.sales.sales);
+  const salesOf = p => (naver ? p.sales.salesNet : p.sales.sales);
   const visitsOf = p => (naver ? p.sales.visits : p.sales.visitors);
   const ordersOf = p => (naver ? p.sales.payCount : p.sales.orders);
-  const salesName = naver ? "총매출" : "매출";
+  const salesName = naver ? "순매출" : "판매액";
   const convName = naver ? "구매전환율" : "주문전환율(방문자 기준)";
   const adSalesOf = p => (naver ? p.ad.purchaseSales : p.ad.sales);
 
@@ -6489,6 +6549,7 @@ function reportBuildDecomposition(platform, cur, prev, year) {
         const text = `${salesName} ${signedWon(salesOf(cur) - salesOf(base))}(${signedPct(reportPctChange(salesOf(cur), salesOf(base)))}) = ${parts.map(p => `${p.name} ${signedPct(p.ratePct)} → ${signedWon(p.contribution)}`).join(" / ")}`;
         lines.push({ label: `요인 · 매출 · ${label}`, text });
         prompt.매출요인.push(`${label} 대비 ${text}`);
+        tables.sales.push({ label, cur: salesOf(cur), base: salesOf(base), parts });
       }
     }
     // 2) 광고비 = 노출수 × 클릭률 × CPC
@@ -6502,6 +6563,7 @@ function reportBuildDecomposition(platform, cur, prev, year) {
         const text = `광고비 ${signedWon(cur.ad.cost - base.ad.cost)}(${signedPct(reportPctChange(cur.ad.cost, base.ad.cost))}) = ${parts.map(p => `${p.name} ${signedPct(p.ratePct)} → ${signedWon(p.contribution)}`).join(" / ")}`;
         lines.push({ label: `요인 · 광고비 · ${label}`, text });
         prompt.광고비요인.push(`${label} 대비 ${text}`);
+        tables.adCost.push({ label, cur: cur.ad.cost, base: base.ad.cost, parts });
       }
     }
     // 3) 상품군별 증감, 신규·소멸·지속 상품
@@ -6510,9 +6572,10 @@ function reportBuildDecomposition(platform, cur, prev, year) {
     if (curRows.length && baseRows.length) {
       const idFn = naver ? r => r.productId : r => r.optionId;
       const nameFn = naver ? r => r.productName : r => `${r.productName}${r.optionName ? ` / ${r.optionName}` : ""}`;
-      const valueFn = naver ? r => r.salesTotal : r => r.sales;
+      const valueFn = naver ? r => r.salesNet : r => r.sales;
       reportFamilyMovers(curRows, baseRows, idFn, nameFn, valueFn).forEach(f => {
         const driver = f.delta < 0 ? f.topFalling : f.topRising;
+        tables.families.push({ label, family: f.family, cur: f.cur, base: f.base, delta: f.delta, rate: f.rate, driver });
         const text = `${f.family}: 이번 ${won(f.cur)}, ${label} ${won(f.base)} → ${signedWon(f.delta)}(${signedPct(f.rate)}), 매출 발생 상품 ${f.products.base}개 → ${f.products.cur}개${driver ? `, 가장 크게 ${f.delta < 0 ? "줄어든" : "늘어난"} 상품 ${driver.name}(${signedWon(driver.delta)})` : ""}`;
         lines.push({ label: `상품군 · ${label}`, text });
         // JSON 객체 대신 한 줄 문장으로 넣어 입력 길이를 줄인다. 대표 상품은 번호와 앞 28자만 쓴다.
@@ -6523,6 +6586,7 @@ function reportBuildDecomposition(platform, cur, prev, year) {
       const text = `상품 구성 변화(${label} 대비 ${signedWon(total)}): 신규 ${life.added.count}개 ${signedWon(life.added.sales)} / 소멸 ${life.lost.count}개 ${signedWon(-life.lost.sales)} / 지속 ${life.continuing.count}개 ${signedWon(life.continuing.delta)}`;
       lines.push({ label: `상품구성 · ${label}`, text });
       prompt.상품구성.push(text);
+      tables.lifecycle.push({ label, total, ...life });
     }
     // 4) 광고 유형(영역)별 증분 효율 — 광고비가 늘어난 유형은 늘어난 광고비 대비 늘어난 매출을 본다
     const typeRows = naver ? cur.adByType : cur.adByPlacement;
@@ -6537,8 +6601,11 @@ function reportBuildDecomposition(platform, cur, prev, year) {
         const dCost = (Number(r.cost) || 0) - (Number(b.cost) || 0);
         const dSales = (Number(typeSales(r)) || 0) - (Number(typeSales(b)) || 0);
         if (Math.abs(dCost) < 10000) return;
-        const text = dCost > 0
-          ? `${typeKey(r)}: 광고비 ${signedWon(dCost)} 늘 때 광고 구매매출 ${signedWon(dSales)} → 증분 ROAS ${(dSales / dCost * 100).toFixed(0)}% (이번 평균 ROAS ${Number(r.cost) ? (typeSales(r) / r.cost * 100).toFixed(0) : "-"}%)`
+        // 광고비는 늘었는데 매출이 줄면 증분 ROAS 는 음수가 되어 뜻이 없으므로 금액만 적는다.
+        const text = dCost > 0 && dSales < 0
+          ? `${typeKey(r)}: 광고비 ${signedWon(dCost)} 늘었는데 광고 구매매출은 ${signedWon(dSales)} (늘린 만큼의 효과 없음, 이번 평균 ROAS ${Number(r.cost) ? (typeSales(r) / r.cost * 100).toFixed(0) : "-"}%)`
+          : dCost > 0
+          ?`${typeKey(r)}: 광고비 ${signedWon(dCost)} 늘 때 광고 구매매출 ${signedWon(dSales)} → 증분 ROAS ${(dSales / dCost * 100).toFixed(0)}% (이번 평균 ROAS ${Number(r.cost) ? (typeSales(r) / r.cost * 100).toFixed(0) : "-"}%)`
           : `${typeKey(r)}: 광고비 ${signedWon(dCost)} 줄 때 광고 구매매출 ${signedWon(dSales)}`;
         lines.push({ label: `광고유형 · ${label}`, text });
         prompt.광고유형_증분효율.push(`${label} 대비 ${text}`);
@@ -6571,7 +6638,144 @@ function reportBuildDecomposition(platform, cur, prev, year) {
       }
     });
   }
-  return { lines, prompt };
+  return { lines, prompt, tables };
+}
+
+// "증감원인" 시트 — AI에게 넘기는 분해값을 사람이 바로 볼 수 있게 표로 싣는다.
+function reportFactorSheet(wb, ai) {
+  const tables = ai.context?.factorTables;
+  if (!tables) return;
+  const ws = wb.addWorksheet("증감원인", { views: [{ showGridLines: false }] });
+  ws.columns = [{ width: 14 }, { width: 24 }, { width: 16 }, { width: 16 }, { width: 16 }, { width: 11 }, { width: 46 }, { width: 16 }];
+  const salesLabel = ai.context.salesLabel;
+  let r = 1;
+  const signed = "+#,##0;-#,##0;0";
+  const pct = "+0.0%;-0.0%;0.0%";
+  const cell = (c, value, options) => naverReportDataCell(ws, r, c, value, options);
+  const section = (title, headers) => {
+    ws.getCell(r, 1).value = title;
+    ws.getCell(r, 1).font = { name: NAVER_REPORT_FONT, bold: true, size: 13 };
+    r += 2;
+    naverReportHeaderRow(ws, r, headers);
+    r += 1;
+  };
+  const rate = (c, b) => (b ? (c - b) / Math.abs(b) : "-");
+  const factorSection = (title, groups, totalName) => {
+    if (!groups.length) return;
+    section(title, ["비교 기준", "요인", "요인 변화율", "기여 금액(원)"]);
+    groups.forEach(g => {
+      cell(1, g.label, { align: "left" });
+      cell(2, totalName, { bold: true, align: "left" });
+      cell(3, rate(g.cur, g.base), { numFmt: pct, bold: true });
+      cell(4, g.cur - g.base, { numFmt: signed, bold: true });
+      r += 1;
+      g.parts.forEach(p => {
+        cell(1, g.label, { align: "left" });
+        cell(2, `└ ${p.name}`, { align: "left" });
+        cell(3, p.ratePct == null ? "-" : p.ratePct / 100, { numFmt: pct });
+        cell(4, p.contribution, { numFmt: signed });
+        r += 1;
+      });
+    });
+    r += 2;
+  };
+  factorSection(`${salesLabel} 증감 = 방문 × 전환율 × 객단가`, tables.sales, `${salesLabel} 증감`);
+  factorSection("광고비 증감 = 노출수 × 클릭률 × CPC", tables.adCost, "광고비 증감");
+  if (tables.families.length) {
+    section(`상품군별 ${salesLabel} 증감 (변화가 큰 순)`, ["비교 기준", "상품군", "이번 기간", "비교 기간", "증감", "증감률", "가장 크게 변한 상품", "그 상품 증감"]);
+    tables.families.forEach(f => {
+      cell(1, f.label, { align: "left" });
+      cell(2, f.family, { align: "left" });
+      cell(3, f.cur, { numFmt: "#,##0" });
+      cell(4, f.base, { numFmt: "#,##0" });
+      cell(5, f.delta, { numFmt: signed });
+      cell(6, f.rate == null ? "-" : f.rate / 100, { numFmt: pct });
+      cell(7, f.driver ? f.driver.name : "-", { align: "left" });
+      cell(8, f.driver ? f.driver.delta : "-", { numFmt: signed });
+      r += 1;
+    });
+    r += 2;
+  }
+  if (tables.lifecycle.length) {
+    section("상품 구성 변화", ["비교 기준", "구분", "상품 수", "증감(원)"]);
+    tables.lifecycle.forEach(life => {
+      [["새로 팔린 상품", life.added.count, life.added.sales], ["안 팔리게 된 상품", life.lost.count, -life.lost.sales], ["계속 팔린 상품", life.continuing.count, life.continuing.delta]].forEach(([name, count, value]) => {
+        cell(1, life.label, { align: "left" });
+        cell(2, name, { align: "left" });
+        cell(3, count, { numFmt: "#,##0" });
+        cell(4, value, { numFmt: signed });
+        r += 1;
+      });
+    });
+  }
+}
+
+// "주차별" 시트 — 화면의 기온 카드와 같은 값(기온·매출·작년 비교·연휴).
+function reportWeeklySheet(wb, ai) {
+  const weeks = ai.context?.weeks || [];
+  if (!weeks.length) return;
+  const salesLabel = ai.context.salesLabel;
+  const ws = wb.addWorksheet("주차별 기온·연휴", { views: [{ showGridLines: false, state: "frozen", ySplit: 3 }] });
+  ws.columns = [{ width: 11 }, { width: 14 }, { width: 10 }, { width: 10 }, { width: 10 }, { width: 16 }, { width: 16 }, { width: 11 }, { width: 34 }, { width: 34 }];
+  ws.getCell("A1").value = `주차별 ${salesLabel}·기온·연휴 (월~일, 작년은 52주 전 같은 요일)`;
+  ws.getCell("A1").font = { name: NAVER_REPORT_FONT, bold: true, size: 13 };
+  naverReportHeaderRow(ws, 3, ["주차", "기간", "올해 기온", "작년 기온", "평년", `올해 ${salesLabel}`, `작년 ${salesLabel}`, "증감률", "올해 연휴·공휴일", "작년 연휴·공휴일"]);
+  const md = d => d.slice(5).replace("-", ".");
+  const temp = v => (v == null ? "-" : v);
+  let r = 4;
+  let partial = false;
+  weeks.forEach(w => {
+    const sum = p => {
+      if (!p || !p.days) return "-";
+      if (p.days < p.total) partial = true;
+      return p.sum;
+    };
+    const here = { from: w.from, to: w.to };
+    const last = { from: w.lyFrom, to: w.lyTo };
+    naverReportDataCell(ws, r, 1, w.name, { align: "left" });
+    naverReportDataCell(ws, r, 2, `${md(w.from)}~${md(w.to)}`);
+    naverReportDataCell(ws, r, 3, temp(w.temp.avg), { numFmt: "0.0" });
+    naverReportDataCell(ws, r, 4, temp(w.lyTemp.avg), { numFmt: "0.0" });
+    naverReportDataCell(ws, r, 5, temp(w.temp.normal), { numFmt: "0.0" });
+    naverReportDataCell(ws, r, 6, sum(w.now), { numFmt: "#,##0" });
+    naverReportDataCell(ws, r, 7, sum(w.before), { numFmt: "#,##0" });
+    naverReportDataCell(ws, r, 8, w.rate == null ? "-" : w.rate / 100, { numFmt: "+0.0%;-0.0%;0.0%" });
+    naverReportDataCell(ws, r, 9, weatherHolidayText(here, last) || "-", { align: "left" });
+    naverReportDataCell(ws, r, 10, weatherHolidayText(last, here) || "-", { align: "left" });
+    r += 1;
+  });
+  r += 1;
+  ws.getCell(r, 1).value = `주차는 조회 기간 앞뒤 며칠이 함께 들어갈 수 있어 합계가 기간 합계와 다를 수 있습니다.${partial ? " 자료가 일부만 있는 주는 증감률을 비워 두었습니다." : ""} 기온은 서울 기준 참고 지표입니다.`;
+  ws.getCell(r, 1).font = { name: NAVER_REPORT_FONT, size: 9, color: { argb: "FF666666" } };
+}
+
+// 보고서를 만들기 전 확인 창. 담당자가 그 기간에 있었던 일을 적어 두면 AI가 원인 후보로 함께 본다.
+const REPORT_MEMO_PREFIX = "nrReportMemo:v1:";
+function reportAskMemo(title, rangeLines, storageKey) {
+  const key = REPORT_MEMO_PREFIX + storageKey;
+  return new Promise(resolve => {
+    const dialog = document.createElement("dialog");
+    dialog.className = "report-dialog";
+    dialog.innerHTML = `<form method="dialog">
+        <h3>${esc(title)}</h3>
+        <p class="report-dialog-ranges">${rangeLines.map(esc).join("<br>")}</p>
+        <label for="reportMemo">이 기간에 있었던 일 <span>(선택)</span></label>
+        <textarea id="reportMemo" rows="5" maxlength="1000" placeholder="예) 11/10 열반사 가격 인상&#10;11/18~11/22 50T 품절&#10;11/1 광고 예산 올림"></textarea>
+        <p class="report-dialog-help">가격 변경·품절·광고 설정·행사처럼 숫자만으로는 알 수 없는 일을 적으면 AI가 원인 후보로 함께 봅니다. 비워 두어도 됩니다. AI 분석은 최대 몇 분 걸릴 수 있고, 실패하면 파일을 저장하지 않습니다.</p>
+        <div class="report-dialog-actions"><button value="cancel" class="report-dialog-cancel">취소</button><button value="ok" class="report-dialog-ok">보고서 만들기</button></div>
+      </form>`;
+    document.body.appendChild(dialog);
+    const input = dialog.querySelector("textarea");
+    try { input.value = localStorage.getItem(key) || ""; } catch (_) {}
+    dialog.addEventListener("close", () => {
+      const memo = input.value.trim();
+      const ok = dialog.returnValue === "ok";
+      if (ok) { try { memo ? localStorage.setItem(key, memo) : localStorage.removeItem(key); } catch (_) {} }
+      dialog.remove();
+      resolve(ok ? { memo } : null);
+    });
+    dialog.showModal();
+  });
 }
 
 // 한글 폭과 명시적 줄바꿈을 함께 반영해 저장 시 행 높이를 계산한다.
@@ -6664,7 +6868,7 @@ function naverReportBuildFacts(cur, prev, year) {
     { metric: "방문수", keywords: ["방문수", "방문 수", "방문자수", "방문자"], generic: ["방문"], kind: "amount", unit: "회", better: "up", get: sales(p => p.sales.visits) },
     { metric: "결제건수", keywords: ["결제건수", "결제 건수", "결제수", "결제 수", "주문건수", "주문 건수"], kind: "amount", unit: "건", better: "up", get: sales(p => p.sales.payCount) },
     { metric: "구매전환율", keywords: ["구매전환율", "구매 전환율", "결제전환율", "전환율"], kind: "rate", digits: 2, better: "up", get: sales(p => ratio(p.sales.payCount, p.sales.visits, 100)) },
-    { metric: "객단가", keywords: ["객단가", "평균 결제금액"], kind: "amount", unit: "원", better: "up", get: sales(p => ratio(p.sales.salesTotal, p.sales.payCount)) },
+    { metric: "객단가", keywords: ["객단가", "평균 결제금액"], kind: "amount", unit: "원", better: "up", get: sales(p => ratio(p.sales.salesNet, p.sales.payCount)) },
     { metric: "광고비", keywords: ["광고비", "광고 비용", "광고 집행비"], kind: "amount", unit: "원", better: null, get: ads(p => p.ad.cost) },
     { metric: "광고 노출수", keywords: ["노출수", "노출 수", "노출"], kind: "amount", unit: "회", better: null, get: ads(p => p.ad.impressions) },
     { metric: "광고 클릭수", keywords: ["클릭수", "클릭 수", "클릭"], kind: "amount", unit: "회", better: null, get: ads(p => p.ad.clicks) },
@@ -6673,8 +6877,8 @@ function naverReportBuildFacts(cur, prev, year) {
     { metric: "광고 구매전환수", keywords: ["구매전환수", "구매 전환수", "전환 건수", "전환수"], kind: "amount", unit: "건", better: "up", get: ads(p => p.ad.purchaseConversions) },
     { metric: "광고매출", keywords: ["광고매출", "광고 매출", "광고 구매매출", "구매매출"], kind: "amount", unit: "원", better: "up", get: ads(p => p.ad.purchaseSales) },
     { metric: "ROAS", keywords: ["roas", "광고수익률"], kind: "rate", digits: 0, better: "up", get: ads(p => ratio(p.ad.purchaseSales, p.ad.cost, 100)) },
-    { metric: "일평균 총매출", keywords: ["일평균 총매출", "일평균 매출", "하루 평균 매출", "일평균"], kind: "amount", unit: "원", better: "up", get: sales(p => p.dayStats?.perDay ?? null) },
-    { metric: "영업일 일평균 총매출", keywords: ["영업일 일평균 총매출", "영업일 일평균 매출", "영업일 기준 일평균", "영업일 일평균", "평일 일평균", "영업일당 매출"], kind: "amount", unit: "원", better: "up", get: sales(p => p.dayStats?.workingPerDay ?? null) },
+    { metric: "일평균 순매출", keywords: ["일평균 순매출", "일평균 매출", "하루 평균 매출", "일평균"], kind: "amount", unit: "원", better: "up", get: sales(p => p.dayStats?.perDay ?? null) },
+    { metric: "영업일 일평균 순매출", keywords: ["영업일 일평균 순매출", "영업일 일평균 매출", "영업일 기준 일평균", "영업일 일평균", "평일 일평균", "영업일당 매출"], kind: "amount", unit: "원", better: "up", get: sales(p => p.dayStats?.workingPerDay ?? null) },
   ];
   return reportBuildFacts(defs, cur, [{ basis: "prev", label: prev.label || "전기간", period: prev }, { basis: "year", label: year.label || "작년 동기", period: year }]);
 }
@@ -6689,8 +6893,8 @@ function reportNormalizeActions(items) {
 
 function naverReportBuildAnalysis(cur, prev, year) {
   const noMovers = () => ({ rising: [], falling: [] });
-  const productPrev = cur.products.length && prev.products.length ? reportMovers(cur.products, prev.products, r => r.productId, r => r.productName, r => r.salesTotal, 2) : noMovers();
-  const productYear = cur.products.length && year.products.length ? reportMovers(cur.products, year.products, r => r.productId, r => r.productName, r => r.salesTotal, 2) : noMovers();
+  const productPrev = cur.products.length && prev.products.length ? reportMovers(cur.products, prev.products, r => r.productId, r => r.productName, r => r.salesNet, 2) : noMovers();
+  const productYear = cur.products.length && year.products.length ? reportMovers(cur.products, year.products, r => r.productId, r => r.productName, r => r.salesNet, 2) : noMovers();
   // Keep last-touch paths separate; they do not identify the original acquisition source.
   const curChannels = cur.channels.rows;
   const channelPrev = cur.channels.totals.visits && prev.channels.totals.visits ? reportMovers(curChannels, prev.channels.rows, r => r.name, r => r.name, r => r.visits, 2) : noMovers();
@@ -6738,7 +6942,7 @@ function naverReportBuildAnalysis(cur, prev, year) {
     // 확정증감과 겹치는 값(전기간 대비 합계 증감률)은 빼고, 누락일이 있을 때만 자료 상태를 알린다.
     ...(coverageIssues.length ? { dataQuality: coverageIssues } : {}),
     overall: {
-      top5ProductSalesShare: reportConcentration(cur.products, row => row.salesTotal),
+      top5ProductSalesShare: reportConcentration(cur.products, row => row.salesNet),
       periodMomentum: salesMomentum,
     },
     products: { vsPrevious: productPrev, vsLastYear: productYear },
@@ -6756,7 +6960,7 @@ function naverReportBuildAnalysis(cur, prev, year) {
   };
 }
 
-async function naverReportGenerateInsights(cur, prev, year) {
+async function naverReportGenerateInsights(cur, prev, year, memo = "") {
   const pct = (a, b) => (b ? `${((a - b) / b * 100).toFixed(1)}%` : "데이터 없음");
   const stats = {
     기간: { 이번기간: `${cur.dateFrom}~${cur.dateTo}`, 전기간: `${prev.dateFrom}~${prev.dateTo}`, 작년동기: `${year.dateFrom}~${year.dateTo}` },
@@ -6767,15 +6971,18 @@ async function naverReportGenerateInsights(cur, prev, year) {
     },
     유입채널_이번기간: cur.channels.rows.map(r => ({ 채널: r.name, 방문: r.visits, 매출: r.salesTotal })),
     유입채널_작년동기: year.channels.rows.map(r => ({ 채널: r.name, 방문: r.visits, 매출: r.salesTotal })),
-    상품_TOP5_이번기간: cur.products.slice(0, 5).map(p => ({ productId: String(p.productId), 상품명: p.productName, 매출: p.salesTotal, 수량: p.qty })),
+    상품_TOP5_이번기간: cur.products.slice().sort((a, b) => b.salesNet - a.salesNet).slice(0, 5).map(p => ({ productId: String(p.productId), 상품명: p.productName, 순매출: p.salesNet, 수량: p.qty })),
+    ...(memo ? { 담당자_메모: memo } : {}),
   };
 
-  reportAttachCalendar([cur, prev, year], row => row.salesTotal);
+  reportAttachCalendar([cur, prev, year], row => row.salesNet);
   const analysis = naverReportBuildAnalysis(cur, prev, year);
   const facts = naverReportBuildFacts(cur, prev, year);
   const context = await reportBuildContext("naver", cur, prev, year);
   const decomposition = reportBuildDecomposition("naver", cur, prev, year);
   context.decomposition = decomposition.lines;
+  context.factorTables = decomposition.tables;
+  context.memo = memo;
   stats.확정증감 = facts.map(f => f.text);
   stats.달력_계절성 = context.prompt;
   stats.기여도분해 = decomposition.prompt;
@@ -6794,6 +7001,9 @@ async function naverReportGenerateInsights(cur, prev, year) {
 - 달력_계절성의 기온은 참고 지표다. 기온과 매출이 같은 방향이어도 원인으로 단정하지 말고 '함께 움직였다'까지만 쓰며, 데이터 없음이면 언급하지 말 것.
 - 전기간·작년 동기의 방향이 서로 다르거나, 신규·재구매 고객 추세가 다르거나, 광고 유형별 효율 차이가 크면 짚을 것.
 - 광고비는 CPC 경매라 노출·클릭률·CPC 변화만으로도 늘어난다. '예산 증액'으로 쓰지 말고 광고비요인과 증분 ROAS로 설명하며, 비용·ROAS 없이 전환 건수만으로 효율을 단정하지 말 것.
+- 매출은 순매출(총매출에서 환불을 뺀 금액) 기준으로 쓰고 '순매출'이라고 밝힐 것. 총매출은 환불 영향을 말할 때만 쓴다. 유입채널·신규·재구매 고객의 매출은 환불 전 결제금액이라 순매출과 더하거나 빼지 말 것.
+- 달력_계절성의 주차별은 어느 주에 변화가 몰렸는지 볼 때 쓴다. 연휴가 낀 주는 작년 같은 주의 연휴 여부와 함께 말하고, '11월 2주'처럼 주를 밝힐 것. 주 경계가 조회 기간 밖 며칠을 포함할 수 있으니 주차 값을 더해 합계로 쓰지 말 것.
+- 담당자_메모가 있으면 그 기간에 실제로 있었던 일이다. 관련 있는 변화에는 '담당자 메모에 따르면'이라고 밝혀 원인 후보로 함께 설명하되, 데이터로 확인된 원인처럼 단정하지 말고 메모에 없는 내용을 덧붙이지 말 것.
 - '네이버 서비스 > 스토어 내부'는 상품 상세 도달 직전 경로일 뿐 최초 유입원이 아니다. 외부 유입·신규 고객·프로모션 성과로 단정하지 말고, 네이버플러스스토어와 합산하지 말 것.
 - 고객 통계(신규 방문자 등)와 유입 통계(방문수)는 집계 기준이 달라 방향이 달라도 모순이 아니다. 직접 비교하지 말고 기준을 밝힐 것.
 - 표본주의 지표는 증감률을 단정하지 말고, 데이터주의·dataQuality의 한계는 해당 항목에 반영할 것(누락 기간의 0을 실제 0으로 보지 말 것).
@@ -6813,7 +7023,7 @@ async function naverReportGenerateInsights(cur, prev, year) {
         label, current: cur.customer[key]?.salesTotal ?? null,
         deltas: [prev, year].filter(period => period.customer[key] && cur.customer[key]).map(period => Math.abs(cur.customer[key].salesTotal - period.customer[key].salesTotal)),
       })),
-    ]);
+    ], memo);
     return { insights, actions: [], facts, verification: { ...verification, sections }, context };
   } catch (err) {
     throw new Error(`AI 분석을 완료하지 못해 다운로드를 중단했습니다. ${err.message || "알 수 없는 오류"} [입력 구성: ${sections}]`);
@@ -6936,6 +7146,7 @@ function reportAnalysisSheet(wb, ai, periods, platform) {
   line("조회 기간", `${periods[0].dateFrom} ~ ${periods[0].dateTo}`);
   if (ai.context?.weather) line("기온 참고", ai.context.weather);
   if (ai.verification?.model) line("분석 모델", ai.verification.model);
+  if (ai.context?.memo) line("담당자 메모", ai.context.memo);
   line("참고", "원인 해석은 추가 확인이 필요합니다. 파란 밑줄의 상품명을 누르면 해당 상품을 확인할 수 있습니다.", { italic: true, color: "FF666666" });
   const notes = ai.context?.notes || [];
   if (notes.length) {
@@ -7017,16 +7228,16 @@ async function naverReportBuildWorkbook(cur, prev, year, ai) {
   const convCur = cur.sales.visits ? cur.sales.payCount / cur.sales.visits : 0;
   const convPrev = prev.sales.visits ? prev.sales.payCount / prev.sales.visits : 0;
   const convYear = year.sales.visits ? year.sales.payCount / year.sales.visits : 0;
-  const aovCur = cur.sales.payCount ? cur.sales.salesTotal / cur.sales.payCount : 0;
-  const aovPrev = prev.sales.payCount ? prev.sales.salesTotal / prev.sales.payCount : 0;
-  const aovYear = year.sales.payCount ? year.sales.salesTotal / year.sales.payCount : 0;
+  const aovCur = cur.sales.payCount ? cur.sales.salesNet / cur.sales.payCount : 0;
+  const aovPrev = prev.sales.payCount ? prev.sales.salesNet / prev.sales.payCount : 0;
+  const aovYear = year.sales.payCount ? year.sales.salesNet / year.sales.payCount : 0;
   kpiTable([
-    ["총매출(원)", cur.sales.salesTotal, prev.sales.salesTotal, year.sales.salesTotal, "#,##0", "naver_product_daily 합계(전체 행)"],
-    ["순매출(원, 환불차감)", cur.sales.salesNet, prev.sales.salesNet, year.sales.salesNet, "#,##0", ""],
+    ["순매출(원, 환불차감)", cur.sales.salesNet, prev.sales.salesNet, year.sales.salesNet, "#,##0", "이 보고서의 기준 매출"],
+    ["총매출(원, 환불 전)", cur.sales.salesTotal, prev.sales.salesTotal, year.sales.salesTotal, "#,##0", ""],
     ["결제건수(건)", cur.sales.payCount, prev.sales.payCount, year.sales.payCount, "#,##0", ""],
     ["방문수(회)", cur.sales.visits, prev.sales.visits, year.sales.visits, "#,##0", "방문수 보고서(유입경로 전체) 기준"],
     ["구매전환율", convCur, convPrev, convYear, "0.00%", "결제건수 ÷ 방문수", { derived: true }],
-    ["객단가(원)", aovCur, aovPrev, aovYear, "#,##0", "총매출 ÷ 결제건수", { derived: true }],
+    ["객단가(원)", aovCur, aovPrev, aovYear, "#,##0", "순매출 ÷ 결제건수", { derived: true }],
   ]);
   r += 1;
 
@@ -7083,18 +7294,20 @@ async function naverReportBuildWorkbook(cur, prev, year, ai) {
   r += 2;
 
   reportAnalysisSheet(wb, ai, [cur, prev, year], "naver");
+  reportFactorSheet(wb, ai);
+  reportWeeklySheet(wb, ai);
 
   // ---------------- 2. 일별매출추이 ----------------
   const d = wb.addWorksheet("일별매출추이", { views: [{ showGridLines: false }] });
   d.columns = [{ width: 14 }, { width: 15 }, { width: 15 }, { width: 12 }, { width: 10 }, { width: 12 }];
   d.getCell("A1").value = `일별 매출 추이 (${cur.dateFrom} ~ ${cur.dateTo})`;
   d.getCell("A1").font = { name: NAVER_REPORT_FONT, bold: true, size: 13 };
-  naverReportHeaderRow(d, 3, ["날짜", "총매출", "순매출", "결제건수", "방문수", "구매전환율"]);
+  naverReportHeaderRow(d, 3, ["날짜", "순매출", "총매출", "결제건수", "방문수", "구매전환율"]);
   let dr = 4;
   cur.daily.slice().sort((a, b) => String(a.date).localeCompare(String(b.date))).forEach(row => {
     naverReportDataCell(d, dr, 1, row.date, { align: "left" });
-    naverReportDataCell(d, dr, 2, Number(row.salesTotal) || 0, { numFmt: "#,##0" });
-    naverReportDataCell(d, dr, 3, Number(row.salesNet) || 0, { numFmt: "#,##0" });
+    naverReportDataCell(d, dr, 2, Number(row.salesNet) || 0, { numFmt: "#,##0" });
+    naverReportDataCell(d, dr, 3, Number(row.salesTotal) || 0, { numFmt: "#,##0" });
     naverReportDataCell(d, dr, 4, Number(row.payCount) || 0, { numFmt: "#,##0" });
     // 일별 방문수는 상품 파일 값이라, 방문이 빠져 있던 2026-09까지는 비워 둔다.
     const hasVisits = String(row.date) >= "2026-10-01";
@@ -7107,16 +7320,16 @@ async function naverReportBuildWorkbook(cur, prev, year, ai) {
   // ---------------- 3. 상품별매출 ----------------
   const p = wb.addWorksheet("상품별매출", { views: [{ showGridLines: false }] });
   p.columns = [{ width: 48 }, { width: 15 }, { width: 15 }, { width: 15 }, { width: 13 }, { width: 13 }];
-  p.getCell("A1").value = "상품별 매출 TOP 15 (이번 기간 매출액 기준)";
+  p.getCell("A1").value = "상품별 순매출 TOP 15 (이번 기간 순매출 기준)";
   p.getCell("A1").font = { name: NAVER_REPORT_FONT, bold: true, size: 13 };
-  naverReportHeaderRow(p, 3, ["상품명", "이번 기간 매출", "전기간 매출", "작년동기 매출", "전기간대비", "작년동기대비"]);
+  naverReportHeaderRow(p, 3, ["상품명", "이번 기간 순매출", "전기간 순매출", "작년동기 순매출", "전기간대비", "작년동기대비"]);
   const prevByProduct = new Map((prev.products || []).map(x => [x.productId, x]));
   const yearByProduct = new Map((year.products || []).map(x => [x.productId, x]));
   let pr = 4;
-  (cur.products || []).slice(0, 15).forEach(prod => {
-    const prevSales = Number((prevByProduct.get(prod.productId) || {}).salesTotal) || 0;
-    const yearSales = Number((yearByProduct.get(prod.productId) || {}).salesTotal) || 0;
-    const curSales = Number(prod.salesTotal) || 0;
+  (cur.products || []).slice().sort((a, b) => b.salesNet - a.salesNet).slice(0, 15).forEach(prod => {
+    const prevSales = Number((prevByProduct.get(prod.productId) || {}).salesNet) || 0;
+    const yearSales = Number((yearByProduct.get(prod.productId) || {}).salesNet) || 0;
+    const curSales = Number(prod.salesNet) || 0;
     reportLinkCell(p, pr, 1, prod.productName, naverProductUrl(prod.productId));
     naverReportDataCell(p, pr, 2, curSales, { numFmt: "#,##0" });
     naverReportDataCell(p, pr, 3, prevSales, { numFmt: "#,##0" });
@@ -7155,7 +7368,7 @@ async function naverReportBuildWorkbook(cur, prev, year, ai) {
   // ---------------- 5. 유입채널 ----------------
   const ch = wb.addWorksheet("유입채널", { views: [{ showGridLines: false }] });
   ch.columns = [{ width: 32 }, { width: 13 }, { width: 13 }, { width: 13 }, { width: 15 }, { width: 15 }, { width: 15 }];
-  ch.getCell("A1").value = "유입경로(채널)별 방문·매출 비교";
+  ch.getCell("A1").value = "유입경로(채널)별 방문·매출 비교 (매출은 환불 전 결제금액)";
   ch.getCell("A1").font = { name: NAVER_REPORT_FONT, bold: true, size: 13 };
   naverReportHeaderRow(ch, 3, ["채널", "이번 기간 방문", "전기간 방문", "작년동기 방문", "이번 기간 매출", "전기간 매출", "작년동기 매출"]);
   let cr = 4;
@@ -7203,14 +7416,12 @@ async function downloadNaverReport() {
   const ranges = reportComparisonRanges(dateFrom, dateTo);
   if (!ranges) { alert("조회 기간을 확인해 주세요."); return; }
   const labels = reportPeriodLabels(ranges);
-  const proceed = confirm(
-    `네이버 매출·광고 종합 보고서를 만들까요?\n\n` +
-    `${labels.cur}: ${dateFrom} ~ ${dateTo}\n` +
-    `${labels.prev}: ${ranges.prev.from} ~ ${ranges.prev.to}\n` +
-    `${labels.year}: ${ranges.year.from} ~ ${ranges.year.to}\n\n` +
-    `AI 보고서 분석은 요청당 최대 140초 기다리며, 수치 검증 후 재작성할 수 있습니다. 분석 실패 시 파일을 저장하지 않고 원인을 알려드립니다.`
-  );
-  if (!proceed) return;
+  const asked = await reportAskMemo("네이버 매출·광고 종합 보고서", [
+    `${labels.cur}: ${dateFrom} ~ ${dateTo}`,
+    `${labels.prev}: ${ranges.prev.from} ~ ${ranges.prev.to}`,
+    `${labels.year}: ${ranges.year.from} ~ ${ranges.year.to}`,
+  ], `naver:${dateFrom}:${dateTo}`);
+  if (!asked) return;
 
   const btn = document.getElementById("naverReportDownloadBtn");
   if (btn) btn.disabled = true;
@@ -7223,7 +7434,7 @@ async function downloadNaverReport() {
     ]);
 
     setLoadingMessage("AI가 인사이트를 작성하는 중...");
-    const ai = await naverReportGenerateInsights(cur, prev, year);
+    const ai = await naverReportGenerateInsights(cur, prev, year, asked.memo);
 
     setLoadingMessage("엑셀 파일을 만드는 중...");
     const wb = await naverReportBuildWorkbook(cur, prev, year, ai);
@@ -7343,6 +7554,23 @@ async function coupangReportFetchPeriod(dateFrom, dateTo, label) {
   };
 }
 
+// 쿠폰을 뺀 실제 매출(매출내역·구매확정)을 세 기간에 붙인다. 자료가 기간을 못 채우면 null 로 둔다.
+async function coupangReportAttachSettle(cur, prev, year) {
+  const periods = { cur, prev, year };
+  try {
+    const ranges = Object.fromEntries(Object.entries(periods).map(([key, p]) => [key, { from: p.dateFrom, to: p.dateTo }]));
+    const data = await callAdFn({ action: "coupangSettlePeriods", ranges });
+    Object.entries(periods).forEach(([key, p]) => {
+      const s = data.periods?.[key];
+      p.settle = s && coupangSettleCovered(s)
+        ? { sales: s.sales, coupon: s.coupon, paid: s.sales - s.coupon, fee: s.fee, settle: s.settle, orders: s.orders, options: s.options || [] }
+        : null;
+    });
+  } catch (error) {
+    Object.values(periods).forEach(p => { p.settle = null; p.settleError = String(error.message || error); });
+  }
+}
+
 function coupangReportBuildAnalysis(cur, prev, year) {
   const noMovers = () => ({ rising: [], falling: [] });
   const itemPrev = cur.items.length && prev.items.length ? reportMovers(cur.items, prev.items, r => r.optionId, r => `${r.productName}${r.optionName ? ` / ${r.optionName}` : ""}`, r => r.sales) : noMovers();
@@ -7358,15 +7586,17 @@ function coupangReportBuildAnalysis(cur, prev, year) {
   });
   const curFunnel = funnel(cur), prevFunnel = funnel(prev), yearFunnel = funnel(year);
   const signals = [
-    reportChangeSummary("매출", cur.sales.sales, prev.sales.sales, "전기간"),
-    reportChangeSummary("매출", cur.sales.sales, year.sales.sales, "작년 동기"),
+    cur.settle && prev.settle ? reportChangeSummary("실제 매출", cur.settle.paid, prev.settle.paid, "전기간") : "",
+    cur.settle && year.settle ? reportChangeSummary("실제 매출", cur.settle.paid, year.settle.paid, "작년 동기") : "",
+    reportChangeSummary("판매액", cur.sales.sales, prev.sales.sales, "전기간"),
+    reportChangeSummary("판매액", cur.sales.sales, year.sales.sales, "작년 동기"),
     reportMoverSummary("전기간 대비 최대 성장 상품", itemPrev.rising[0], "전기간 대비"),
     reportMoverSummary("전기간 대비 최대 하락 상품", itemPrev.falling[0], "전기간 대비"),
     reportMoverSummary("작년 동기 대비 최대 성장 상품", itemYear.rising[0], "작년 동기 대비"),
     reportMoverSummary("작년 동기 대비 최대 하락 상품", itemYear.falling[0], "작년 동기 대비"),
     reportMoverSummary("광고매출 최대 성장 광고그룹", adGroupPrev.rising[0], "전기간 대비"),
     reportMoverSummary("광고매출 최대 하락 광고그룹", adGroupPrev.falling[0], "전기간 대비"),
-    salesMomentum.changeRate == null ? "" : `기간 후반 일평균 매출: 전반부 대비 ${salesMomentum.changeRate >= 0 ? "증가" : "감소"} ${Math.abs(salesMomentum.changeRate).toFixed(1)}%${momentumNote ? ` (${momentumNote})` : ""}`,
+    salesMomentum.changeRate == null ? "" : `기간 후반 일평균 판매액: 전반부 대비 ${salesMomentum.changeRate >= 0 ? "증가" : "감소"} ${Math.abs(salesMomentum.changeRate).toFixed(1)}%${momentumNote ? ` (${momentumNote})` : ""}`,
   ].filter(Boolean);
   return {
     detectedSignals: signals,
@@ -7399,7 +7629,8 @@ function coupangReportBuildFacts(cur, prev, year) {
   const ads = fn => p => (adOk(p) ? fn(p) : null);
   const ratio = (num, den, scale = 1) => (den ? num / den * scale : null);
   const defs = [
-    { metric: "매출", keywords: ["총매출", "전체 매출", "쿠팡 매출", "결제금액"], generic: ["매출"], kind: "amount", unit: "원", better: "up", get: sales(p => p.sales.sales) },
+    { metric: "실제 매출", keywords: ["실제 매출", "실매출", "구매확정 매출"], generic: ["매출"], kind: "amount", unit: "원", better: "up", get: p => (p.settle ? p.settle.paid : null) },
+    { metric: "판매액(쿠폰 전)", keywords: ["판매액", "총매출", "전체 매출", "쿠팡 매출", "결제금액"], generic: ["매출"], kind: "amount", unit: "원", better: "up", get: sales(p => p.sales.sales) },
     { metric: "주문수", keywords: ["주문수", "주문 수", "주문건수", "주문 건수"], generic: ["주문"], kind: "amount", unit: "건", better: "up", get: sales(p => p.sales.orders) },
     { metric: "방문자수", keywords: ["방문자수", "방문자 수", "방문자"], generic: ["방문"], kind: "amount", unit: "명", better: "up", get: sales(p => p.sales.visitors) },
     { metric: "조회수", keywords: ["조회수", "조회 수", "상품 조회"], generic: ["조회"], kind: "amount", unit: "회", better: "up", get: sales(p => p.sales.views) },
@@ -7414,17 +7645,24 @@ function coupangReportBuildFacts(cur, prev, year) {
     { metric: "광고 주문수", keywords: ["광고 주문수", "광고주문수", "광고 주문"], kind: "amount", unit: "건", better: "up", get: ads(p => p.ad.orders) },
     { metric: "광고매출", keywords: ["광고매출", "광고 매출", "광고 전환매출"], kind: "amount", unit: "원", better: "up", get: ads(p => p.ad.sales) },
     { metric: "ROAS", keywords: ["roas", "광고수익률"], kind: "rate", digits: 0, better: "up", get: ads(p => ratio(p.ad.sales, p.ad.cost, 100)) },
-    { metric: "일평균 매출", keywords: ["일평균 매출", "하루 평균 매출", "일평균"], kind: "amount", unit: "원", better: "up", get: sales(p => p.dayStats?.perDay ?? null) },
-    { metric: "영업일 일평균 매출", keywords: ["영업일 일평균 매출", "영업일 기준 일평균", "영업일 일평균", "평일 일평균", "영업일당 매출"], kind: "amount", unit: "원", better: "up", get: sales(p => p.dayStats?.workingPerDay ?? null) },
+    { metric: "일평균 판매액", keywords: ["일평균 판매액", "일평균 매출", "하루 평균 매출", "일평균"], kind: "amount", unit: "원", better: "up", get: sales(p => p.dayStats?.perDay ?? null) },
+    { metric: "영업일 일평균 판매액", keywords: ["영업일 일평균 판매액", "영업일 일평균 매출", "영업일 기준 일평균", "영업일 일평균", "평일 일평균", "영업일당 매출"], kind: "amount", unit: "원", better: "up", get: sales(p => p.dayStats?.workingPerDay ?? null) },
   ];
   return reportBuildFacts(defs, cur, [{ basis: "prev", label: prev.label || "전기간", period: prev }, { basis: "year", label: year.label || "작년 동기", period: year }]);
 }
 
-async function coupangReportGenerateInsights(cur, prev, year) {
+async function coupangReportGenerateInsights(cur, prev, year, memo = "") {
+  const settleText = p => (p.settle
+    ? `실제 매출 ${money(p.settle.paid)}(판매액 ${money(p.settle.sales)} - 쿠폰 ${money(p.settle.coupon)}), 수수료 ${money(p.settle.fee)}, 정산금액 ${money(p.settle.settle)}, 주문 ${num(p.settle.orders)}건`
+    : "구매확정 자료 없음");
   const stats = {
     기간: { 이번기간: `${cur.dateFrom}~${cur.dateTo}`, 전기간: `${prev.dateFrom}~${prev.dateTo}`, 작년동기: `${year.dateFrom}~${year.dateTo}` },
-    매출: {
-      이번기간_매출: cur.sales.sales, 전기간_매출: prev.sales.sales, 작년동기_매출: year.sales.sales,
+    실제매출_구매확정기준: { 이번기간: settleText(cur), 전기간: settleText(prev), 작년동기: settleText(year) },
+    // 옵션명에 상품명이 이미 들어 있어, 상품명 앞부분 + 옵션명 뒷부분만 보낸다.
+    실제매출_상위옵션_이번기간: (cur.settle?.options || []).slice(0, 5).map(o => `${String(o.productName).slice(0, 28)} / ${String(o.optionName).replace(String(o.productName), "").replace(/^[,\s]+/, "")}(productId ${o.optionId}): 실제 ${money(o.paid)}, 쿠폰 ${money(o.coupon)}`),
+    ...(memo ? { 담당자_메모: memo } : {}),
+    판매액_판매실적기준: {
+      이번기간_판매액: cur.sales.sales, 전기간_판매액: prev.sales.sales, 작년동기_판매액: year.sales.sales,
       이번기간_주문수: cur.sales.orders, 전기간_주문수: prev.sales.orders, 작년동기_주문수: year.sales.orders,
       이번기간_방문자수: cur.sales.visitors, 전기간_방문자수: prev.sales.visitors, 작년동기_방문자수: year.sales.visitors,
       이번기간_조회수: cur.sales.views, 전기간_조회수: prev.sales.views, 작년동기_조회수: year.sales.views,
@@ -7436,7 +7674,7 @@ async function coupangReportGenerateInsights(cur, prev, year) {
       이번기간_매출: cur.ad.sales, 전기간_매출: prev.ad.sales, 작년동기_매출: year.ad.sales,
       영역별_이번기간: cur.adByPlacement.map(p => `${p.placement}: 비용 ${num(p.cost)}원, 주문 ${num(p.orders)}건, 매출 ${num(p.sales)}원`),
     },
-    상품_TOP5_이번기간: cur.items.length ? cur.items.slice(0, 5).map(it => ({ productId: String(it.optionId), 상품명: it.productName, 옵션명: it.optionName, 매출: it.sales, 주문: it.orders })) : "상품별 스냅샷 없음(해당 월 업로드 안 됨)",
+    상품_TOP5_이번기간: cur.items.length ? cur.items.slice(0, 5).map(it => ({ productId: String(it.optionId), 상품명: it.productName, 옵션명: it.optionName, 판매액: it.sales, 주문: it.orders })) : "상품별 스냅샷 없음(해당 월 업로드 안 됨)",
   };
 
   reportAttachCalendar([cur, prev, year], row => row.sales);
@@ -7445,6 +7683,8 @@ async function coupangReportGenerateInsights(cur, prev, year) {
   const context = await reportBuildContext("coupang", cur, prev, year);
   const decomposition = reportBuildDecomposition("coupang", cur, prev, year);
   context.decomposition = decomposition.lines;
+  context.factorTables = decomposition.tables;
+  context.memo = memo;
   stats.확정증감 = facts.map(f => f.text);
   stats.달력_계절성 = context.prompt;
   stats.기여도분해 = decomposition.prompt;
@@ -7478,6 +7718,10 @@ async function coupangReportGenerateInsights(cur, prev, year) {
 - 전기간 대비와 작년 동기 대비가 서로 다른 방향(하나는 증가, 하나는 감소)이면 반드시 짚어줄 것.
 - 광고 영역(검색영역/비검색영역)별로 효율 차이가 크면 짚어줄 것.
 - 상품별 스냅샷이 "없음"이면 그 사실만 짧게 언급하고 억지로 숫자를 만들지 말 것.
+- 실적은 실제매출_구매확정기준(쿠폰을 뺀 실제 매출)을 먼저 쓴다. 상품·기여도분해·주차별·일별의 금액은 쿠폰 빼기 전 판매액이므로 '판매액'이라고 쓰고, '매출'이라고만 쓰지 말 것. 두 기준의 금액은 더하거나 빼지 말 것. 구매확정 자료가 없는 기간은 실제 매출을 추정하지 말고 판매액이 쿠폰 전 금액임을 한 번 밝힐 것.
+- 판매액과 실제 매출의 증감이 다르면 쿠폰 금액 변화를 함께 짚을 것.
+- 달력_계절성의 주차별은 어느 주에 변화가 몰렸는지 볼 때 쓴다. 연휴가 낀 주는 작년 같은 주의 연휴 여부와 함께 말하고, '11월 2주'처럼 주를 밝힐 것. 주 경계가 조회 기간 밖 며칠을 포함할 수 있으니 주차 값을 더해 합계로 쓰지 말 것.
+- 담당자_메모가 있으면 그 기간에 실제로 있었던 일이다. 관련 있는 변화에는 '담당자 메모에 따르면'이라고 밝혀 원인 후보로 함께 설명하되, 데이터로 확인된 원인처럼 단정하지 말고 메모에 없는 내용을 덧붙이지 말 것.
 - dataQuality에서 누락 또는 조회 오류가 있으면 첫 문장에서 분석 한계를 명시하고, 해당 기간의 0을 실제 실적 0으로 단정하지 말 것.
 - 과장하거나 확신할 수 없는 원인 추정("~때문일 것이다" 식 단정)은 피하고, "~가능성이 있다", "~확인이 필요하다" 톤을 쓸 것.
 - 절대 마크다운(**, # 등) 쓰지 말 것.
@@ -7486,11 +7730,40 @@ async function coupangReportGenerateInsights(cur, prev, year) {
 변화 탐지 결과: ${JSON.stringify(analysis)}`;
 
   try {
-    const { insights, verification } = await reportRequestInsights(reportRelabel(prompt, { cur: cur.label, prev: prev.label, year: year.label }), facts);
+    const { insights, verification } = await reportRequestInsights(reportRelabel(prompt, { cur: cur.label, prev: prev.label, year: year.label }), facts, [], memo);
     return { insights, actions: [], facts, verification, context };
   } catch (err) {
     throw new Error(`AI 분석을 완료하지 못해 다운로드를 중단했습니다. ${err.message || "알 수 없는 오류"}`);
   }
+}
+
+// 옵션별 실제 매출(쿠폰 제외) — 이번 기간 상위 20개를 전기간·작년과 나란히 본다.
+function coupangReportSettleSheet(wb, cur, prev, year) {
+  if (!cur.settle) return;
+  const ws = wb.addWorksheet("옵션별 실제매출", { views: [{ showGridLines: false }] });
+  ws.columns = [{ width: 44 }, { width: 24 }, { width: 14 }, { width: 14 }, { width: 14 }, { width: 14 }, { width: 14 }, { width: 11 }, { width: 11 }];
+  ws.getCell("A1").value = "옵션별 실제 매출 TOP 20 (구매확정 기준, 판매액 - 판매자 쿠폰)";
+  ws.getCell("A1").font = { name: NAVER_REPORT_FONT, bold: true, size: 13 };
+  naverReportHeaderRow(ws, 3, ["상품명", "옵션명", "이번 기간 실제", "이번 기간 쿠폰", "이번 기간 정산", "전기간 실제", "작년동기 실제", "전기간대비", "작년동기대비"]);
+  const paidMap = p => (p.settle ? new Map(p.settle.options.map(o => [String(o.optionId), o.paid])) : null);
+  const before = paidMap(prev);
+  const lastYear = paidMap(year);
+  let r = 4;
+  cur.settle.options.slice(0, 20).forEach(o => {
+    const paid = o.paid;
+    const prevPaid = before ? before.get(String(o.optionId)) || 0 : "-";
+    const yearPaid = lastYear ? lastYear.get(String(o.optionId)) || 0 : "-";
+    reportLinkCell(ws, r, 1, o.productName, reportProductLink(o, "coupang").url);
+    naverReportDataCell(ws, r, 2, String(o.optionName).replace(String(o.productName), "").replace(/^[,\s]+/, "") || o.optionName, { align: "left" });
+    naverReportDataCell(ws, r, 3, paid, { numFmt: "#,##0" });
+    naverReportDataCell(ws, r, 4, o.coupon, { numFmt: "#,##0" });
+    naverReportDataCell(ws, r, 5, o.settle, { numFmt: "#,##0" });
+    naverReportDataCell(ws, r, 6, prevPaid, { numFmt: "#,##0" });
+    naverReportDataCell(ws, r, 7, yearPaid, { numFmt: "#,##0" });
+    naverReportDataCell(ws, r, 8, Number(prevPaid) > 0 ? (paid - prevPaid) / prevPaid : "-", { numFmt: "+0.0%;-0.0%" });
+    naverReportDataCell(ws, r, 9, Number(yearPaid) > 0 ? (paid - yearPaid) / yearPaid : "-", { numFmt: "+0.0%;-0.0%" });
+    r += 1;
+  });
 }
 
 async function coupangReportBuildWorkbook(cur, prev, year, ai) {
@@ -7528,8 +7801,9 @@ async function coupangReportBuildWorkbook(cur, prev, year, ai) {
       naverReportDataCell(s, r, 2, cur_, { numFmt: fmt, bold: true });
       naverReportDataCell(s, r, 3, prev_, { numFmt: fmt });
       naverReportDataCell(s, r, 4, year_, { numFmt: fmt });
-      const pct1 = prev_ ? (cur_ - prev_) / prev_ : null;
-      const pct2 = year_ ? (cur_ - year_) / year_ : null;
+      // 구매확정 자료가 없는 기간은 값이 null 이라 증감률도 비운다.
+      const pct1 = Number.isFinite(cur_) && prev_ ? (cur_ - prev_) / prev_ : null;
+      const pct2 = Number.isFinite(cur_) && year_ ? (cur_ - year_) / year_ : null;
       naverReportDataCell(s, r, 5, pct1 == null ? "-" : pct1, { numFmt: "+0.0%;-0.0%" });
       naverReportDataCell(s, r, 6, pct2 == null ? "-" : pct2, { numFmt: "+0.0%;-0.0%" });
       naverReportDataCell(s, r, 7, note, { align: "left" });
@@ -7538,7 +7812,21 @@ async function coupangReportBuildWorkbook(cur, prev, year, ai) {
     });
   }
 
-  sectionTitle("1. 핵심 매출 지표 (방문자 → 조회 → 장바구니 → 주문)");
+  sectionTitle("1. 실제 매출 (매출내역·구매확정 기준)");
+  const settled = fn => [cur, prev, year].map(p => (p.settle ? fn(p.settle) : "-"));
+  const settleRow = (name, fn, note) => [name, ...settled(fn), "#,##0", note];
+  kpiTable([
+    settleRow("실제 매출(원)", x => x.paid, "판매액 - 판매자 쿠폰"),
+    settleRow("판매액(원, 쿠폰 전)", x => x.sales, "구매확정분"),
+    settleRow("판매자 쿠폰(원)", x => x.coupon, ""),
+    settleRow("판매수수료(원)", x => x.fee, ""),
+    settleRow("정산금액(원)", x => x.settle, "배송비 정산 포함"),
+    settleRow("구매확정 주문(건)", x => x.orders, ""),
+    settleRow("실제 객단가(원)", x => (x.orders ? x.paid / x.orders : 0), "실제 매출 ÷ 구매확정 주문"),
+  ]);
+  r += 1;
+
+  sectionTitle("2. 판매실적 지표 (방문자 → 조회 → 장바구니 → 주문, 쿠폰 전)");
   const convCur = cur.sales.views ? cur.sales.orders / cur.sales.views : 0;
   const convPrev = prev.sales.views ? prev.sales.orders / prev.sales.views : 0;
   const convYear = year.sales.views ? year.sales.orders / year.sales.views : 0;
@@ -7546,17 +7834,17 @@ async function coupangReportBuildWorkbook(cur, prev, year, ai) {
   const aovPrev = prev.sales.orders ? prev.sales.sales / prev.sales.orders : 0;
   const aovYear = year.sales.orders ? year.sales.sales / year.sales.orders : 0;
   kpiTable([
-    ["매출(원)", cur.sales.sales, prev.sales.sales, year.sales.sales, "#,##0", "coupang_sales_daily 합계"],
+    ["판매액(원, 쿠폰 전)", cur.sales.sales, prev.sales.sales, year.sales.sales, "#,##0", "coupang_sales_daily 합계(결제 기준)"],
     ["주문수(건)", cur.sales.orders, prev.sales.orders, year.sales.orders, "#,##0", ""],
     ["방문자수(명)", cur.sales.visitors, prev.sales.visitors, year.sales.visitors, "#,##0", ""],
     ["조회수(회)", cur.sales.views, prev.sales.views, year.sales.views, "#,##0", ""],
     ["장바구니(건)", cur.sales.carts, prev.sales.carts, year.sales.carts, "#,##0", ""],
     ["구매전환율", convCur, convPrev, convYear, "0.00%", "주문수 ÷ 조회수", { derived: true }],
-    ["객단가(원)", aovCur, aovPrev, aovYear, "#,##0", "매출 ÷ 주문수", { derived: true }],
+    ["객단가(원)", aovCur, aovPrev, aovYear, "#,##0", "판매액 ÷ 주문수", { derived: true }],
   ]);
   r += 1;
 
-  sectionTitle("2. 핵심 광고 지표 (14일 기여 기준)");
+  sectionTitle("3. 핵심 광고 지표 (14일 기여 기준)");
   const ctrCur = cur.ad.impressions ? cur.ad.clicks / cur.ad.impressions : 0;
   const ctrPrev = prev.ad.impressions ? prev.ad.clicks / prev.ad.impressions : 0;
   const ctrYear = year.ad.impressions ? year.ad.clicks / year.ad.impressions : 0;
@@ -7583,13 +7871,16 @@ async function coupangReportBuildWorkbook(cur, prev, year, ai) {
   r += 1;
 
   reportAnalysisSheet(wb, ai, [cur, prev, year], "coupang");
+  reportFactorSheet(wb, ai);
+  reportWeeklySheet(wb, ai);
+  coupangReportSettleSheet(wb, cur, prev, year);
 
   // ---------------- 2. 일별매출추이 ----------------
   const d = wb.addWorksheet("일별매출추이", { views: [{ showGridLines: false }] });
   d.columns = [{ width: 14 }, { width: 15 }, { width: 12 }, { width: 12 }, { width: 12 }, { width: 12 }];
-  d.getCell("A1").value = `일별 매출 추이 (${cur.dateFrom} ~ ${cur.dateTo})`;
+  d.getCell("A1").value = `일별 판매액 추이 (${cur.dateFrom} ~ ${cur.dateTo}, 쿠폰 전)`;
   d.getCell("A1").font = { name: NAVER_REPORT_FONT, bold: true, size: 13 };
-  naverReportHeaderRow(d, 3, ["날짜", "매출", "주문수", "방문자수", "조회수", "장바구니"]);
+  naverReportHeaderRow(d, 3, ["날짜", "판매액", "주문수", "방문자수", "조회수", "장바구니"]);
   let dr = 4;
   cur.daily.slice().sort((a, b) => String(a.date).localeCompare(String(b.date))).forEach(row => {
     naverReportDataCell(d, dr, 1, row.date, { align: "left" });
@@ -7604,14 +7895,14 @@ async function coupangReportBuildWorkbook(cur, prev, year, ai) {
   // ---------------- 3. 상품별실적 ----------------
   const p = wb.addWorksheet("상품별실적", { views: [{ showGridLines: false }] });
   p.columns = [{ width: 40 }, { width: 22 }, { width: 15 }, { width: 12 }, { width: 12 }];
-  p.getCell("A1").value = "상품(옵션)별 실적 TOP 15 (이번 기간 매출액 기준)";
+  p.getCell("A1").value = "상품(옵션)별 실적 TOP 15 (이번 기간 판매액 기준, 쿠폰 전)";
   p.getCell("A1").font = { name: NAVER_REPORT_FONT, bold: true, size: 13 };
   if (!cur.items.length) {
     p.mergeCells("A3:E3");
     p.getCell("A3").value = "이 기간과 정확히 일치하는 상품별 스냅샷(쿠팡 셀러 인사이트 업로드)이 없습니다.";
     p.getCell("A3").font = { name: NAVER_REPORT_FONT, size: 10, color: { argb: "FF666666" } };
   } else {
-    naverReportHeaderRow(p, 3, ["상품명", "옵션명", "매출", "주문수", "수량"]);
+    naverReportHeaderRow(p, 3, ["상품명", "옵션명", "판매액", "주문수", "수량"]);
     let pr = 4;
     cur.items.slice(0, 15).forEach(it => {
       reportLinkCell(p, pr, 1, it.productName, reportProductLink(it, "coupang").url);
@@ -7628,7 +7919,7 @@ async function coupangReportBuildWorkbook(cur, prev, year, ai) {
   a.columns = [{ width: 18 }, { width: 14 }, { width: 14 }, { width: 12 }, { width: 12 }, { width: 14 }, { width: 10 }];
   a.getCell("A1").value = "광고 영역별 성과 (14일 기여 기준)";
   a.getCell("A1").font = { name: NAVER_REPORT_FONT, bold: true, size: 13 };
-  naverReportHeaderRow(a, 3, ["광고 영역", "광고비", "클릭수", "주문수", "전환당비용", "매출", "ROAS"]);
+  naverReportHeaderRow(a, 3, ["광고 영역", "광고비", "클릭수", "주문수", "전환당비용", "전환매출", "ROAS"]);
   let ar = 4;
   [["이번 기간", cur], ["전기간", prev], ["작년 동기", year]].forEach(([label, period]) => {
     a.mergeCells(ar, 1, ar, 7);
@@ -7658,14 +7949,12 @@ async function downloadCoupangReport() {
   const ranges = reportComparisonRanges(dateFrom, dateTo);
   if (!ranges) { alert("조회 기간을 확인해 주세요."); return; }
   const labels = reportPeriodLabels(ranges);
-  const proceed = confirm(
-    `쿠팡 매출·광고 종합 보고서를 만들까요?\n\n` +
-    `${labels.cur}: ${dateFrom} ~ ${dateTo}\n` +
-    `${labels.prev}: ${ranges.prev.from} ~ ${ranges.prev.to}\n` +
-    `${labels.year}: ${ranges.year.from} ~ ${ranges.year.to}\n\n` +
-    `AI 보고서 분석은 요청당 최대 140초 기다리며, 수치 검증 후 재작성할 수 있습니다. 분석 실패 시 파일을 저장하지 않고 원인을 알려드립니다.`
-  );
-  if (!proceed) return;
+  const asked = await reportAskMemo("쿠팡 매출·광고 종합 보고서", [
+    `${labels.cur}: ${dateFrom} ~ ${dateTo}`,
+    `${labels.prev}: ${ranges.prev.from} ~ ${ranges.prev.to}`,
+    `${labels.year}: ${ranges.year.from} ~ ${ranges.year.to}`,
+  ], `coupang:${dateFrom}:${dateTo}`);
+  if (!asked) return;
 
   const btn = document.getElementById("coupangReportDownloadBtn");
   if (btn) btn.disabled = true;
@@ -7677,8 +7966,9 @@ async function downloadCoupangReport() {
       coupangReportFetchPeriod(ranges.year.from, ranges.year.to, labels.year),
     ]);
 
+    await coupangReportAttachSettle(cur, prev, year);
     setLoadingMessage("AI가 인사이트를 작성하는 중...");
-    const ai = await coupangReportGenerateInsights(cur, prev, year);
+    const ai = await coupangReportGenerateInsights(cur, prev, year, asked.memo);
 
     setLoadingMessage("엑셀 파일을 만드는 중...");
     const wb = await coupangReportBuildWorkbook(cur, prev, year, ai);
